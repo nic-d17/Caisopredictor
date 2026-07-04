@@ -181,7 +181,10 @@ def fetch_dam_lmp(node: str, start: date, end: date, data_dir: Path) -> pd.DataF
     existing = _load_cache(cache)
     fetch_from = start
     if existing is not None and len(existing):
-        fetch_from = max(fetch_from, (existing.index.max() + pd.Timedelta(hours=1)).date())
+        # Always resume from the cache end, even if `start` is later: skipping
+        # ahead would save a series with an interior hole that incremental
+        # fetches (which only ever extend forward) could never repair.
+        fetch_from = (existing.index.max() + pd.Timedelta(hours=1)).date()
     if fetch_from >= end:
         print(f"[lmp] cache already covers through {existing.index.max():%Y-%m-%d %H:%M} UTC")
         return existing
@@ -351,7 +354,8 @@ def build_lag_features(lmp: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
     # shifted 24 h so the value at t summarizes (t-24h-window, t-24h].
     roll7 = s.rolling("7D", min_periods=168).mean()
     L["roll7_mean"] = roll7.shift(freq="24h").reindex(index)
-    neg30 = (s < 0).astype(float).rolling("30D", min_periods=720).mean()
+    neg = s.lt(0.0).astype(float).mask(s.isna())  # NaN prices stay NaN, not "not negative"
+    neg30 = neg.rolling("30D", min_periods=720).mean()
     L["neg_share_30d"] = neg30.shift(freq="24h").reindex(index)
     return L
 
@@ -472,44 +476,56 @@ def predict_date(bundle: dict, target: date, out_dir: Path, data_dir: Path) -> p
 
     # Refresh the LMP cache so lag features for the target date are current.
     # lag_1d needs D-1 and lag_7d needs D-7, both published before the DAM bid.
+    # Old weather-only bundles skip all of this.
     node = bundle["node"]
-    print("[predict] refreshing DAM LMP cache for price-lag features")
-    refresh_end = min(target, today_la + timedelta(days=1))
-    try:
-        lmp = fetch_dam_lmp(node, today_la - timedelta(days=14), refresh_end, data_dir)
-    except Exception as e:  # noqa: BLE001 - stale cache may still cover the lags
-        print(f"[predict] WARNING: LMP refresh failed ({e}); falling back to cached prices")
-        lmp = _load_cache(data_dir / f"lmp_{node}.csv")
-        if lmp is None:
-            raise SystemExit("No LMP cache available for lag features. Run `fetch` first.")
+    lag_cols = [f for f in LAG_FEATURES if f in bundle["features"]]
+    lmp = None
+    if lag_cols:
+        if _load_cache(data_dir / f"lmp_{node}.csv") is None:
+            raise SystemExit(
+                "No LMP cache for price-lag features (a 14-day stub would poison "
+                "incremental fetching). Run `fetch` first."
+            )
+        print("[predict] refreshing DAM LMP cache for price-lag features")
+        # End one day past the target: the last PT hours of D-1 carry UTC stamps
+        # on day D itself, and OASIS simply omits not-yet-published intervals.
+        refresh_end = min(target, today_la + timedelta(days=1)) + timedelta(days=1)
+        try:
+            lmp = fetch_dam_lmp(node, today_la - timedelta(days=14), refresh_end, data_dir)
+        except Exception as e:  # noqa: BLE001 - stale cache may still cover the lags
+            print(f"[predict] WARNING: LMP refresh failed ({e}); falling back to cached prices")
+            lmp = _load_cache(data_dir / f"lmp_{node}.csv")
 
     print(f"[predict] fetching weather forecast ({forecast_days} days ahead, 2 days back)")
     wx = fetch_weather_forecast(forecast_days=forecast_days, past_days=2)
     X = build_features(wx)
-    X = X.join(build_lag_features(lmp["lmp"], X.index))
+    if lag_cols:
+        X = X.join(build_lag_features(lmp["lmp"], X.index))
 
     la_dates = np.array(X.index.tz_convert(LA_TZ).date)
     sel = X[la_dates == target]
     if sel.empty:
         raise SystemExit(f"No forecast hours found for {target}. Try a nearer date.")
 
-    lag_cols = [f for f in LAG_FEATURES if f in bundle["features"]]
     if lag_cols and sel[lag_cols].isna().to_numpy().any():
         raise SystemExit(
             f"Price-lag features incomplete for {target}: LMP cache covers through "
-            f"{lmp.index.max():%Y-%m-%d %H:%M} UTC but lag_1d needs D-1, lag_7d needs D-7, "
-            f"and the rolling stats need the trailing 30 days. Predict no further out than "
-            f"tomorrow, or rebuild history with `fetch`."
+            f"{lmp.index.max():%Y-%m-%d %H:%M} UTC but lag_1d needs all of D-1, lag_7d "
+            f"needs D-7, and the rolling stats need the trailing 30 days with no holes. "
+            f"Targets beyond tomorrow need D-1 prices that aren't published yet; "
+            f"otherwise rebuild history with `fetch`."
         )
 
     est = estimate_for_frame(bundle, sel)
     pt = est.index.tz_convert(LA_TZ)
+    # Raw arrays, not Series: a Series would be realigned against the string
+    # index (pandas parses the labels back to timestamps), scrambling rows.
     table = pd.DataFrame(
         {
-            "he_pt": pt.hour + 1,
-            "p10": est["p10"].round(2),
-            "p50": est["p50"].round(2),
-            "p90": est["p90"].round(2),
+            "he_pt": np.asarray(pt.hour + 1),
+            "p10": est["p10"].round(2).to_numpy(),
+            "p50": est["p50"].round(2).to_numpy(),
+            "p90": est["p90"].round(2).to_numpy(),
         },
         index=pt.strftime("%Y-%m-%d %H:%M"),
     )
@@ -517,10 +533,8 @@ def predict_date(bundle: dict, target: date, out_dir: Path, data_dir: Path) -> p
 
     print(f"\nCAISO DAM {node} weather-driven estimate for {target} ($/MWh)\n")
     print(table.to_string())
-    print(
-        f"\nDaily avg P50 {est['p50'].mean():.2f} | on-peak (HE7-22) P50 "
-        f"{est['p50'][(table['he_pt'] >= 7) & (table['he_pt'] <= 22)].mean():.2f}"
-    )
+    onpeak = table["p50"][(table["he_pt"] >= 7) & (table["he_pt"] <= 22)]
+    print(f"\nDaily avg P50 {table['p50'].mean():.2f} | on-peak (HE7-22) P50 {onpeak.mean():.2f}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / f"dam_{node}_{target}.csv"
