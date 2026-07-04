@@ -88,13 +88,21 @@ OASIS_CHUNK_DAYS = 25          # PRC_LMP requests are capped at 31 days
 OASIS_SLEEP_SECONDS = 5        # OASIS asks for at most one request every 5 s
 ARCHIVE_LAG_DAYS = 7           # ERA5 archive trails realtime by ~5 days
 
-FEATURES = [
+WEATHER_FEATURES = [
     "temp", "rh", "cloud", "cdd", "hdd",
     "rad_city", "rad_solar", "wind", "wind_pw",
     "tmax_day", "tmax_prev", "temp_lag24",
+]
+CALENDAR_FEATURES = [
     "hour", "dow", "month", "is_weekend", "is_holiday",
     "hour_sin", "hour_cos", "doy_sin", "doy_cos",
 ]
+# Price lag/regime features anchor the model to the current price level so a
+# structural shift (e.g. solar-duck deepening) doesn't leave weather-only
+# predictions stranded in an old regime.
+LAG_FEATURES = ["lag_1d", "lag_7d", "roll7_mean", "neg_share_30d"]
+
+FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "caiso-dam-estimator/0.1"})
@@ -327,6 +335,27 @@ def build_features(wx: pd.DataFrame) -> pd.DataFrame:
     return X
 
 
+def build_lag_features(lmp: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """Price lag/regime features on an hourly UTC index, shared by train and predict.
+
+    All shifts are absolute-hour moves on the UTC index, so DST never skews them.
+    Everything is lagged >= 24 h: for a target date D bid day-ahead, lag_1d uses
+    D-1 and lag_7d uses D-7, both published before the DAM bid deadline, and the
+    rolling stats end no later than hour t of D-1.
+    """
+    s = lmp.sort_index()
+    L = pd.DataFrame(index=index)
+    L["lag_1d"] = s.shift(freq="24h").reindex(index)
+    L["lag_7d"] = s.shift(freq="168h").reindex(index)
+    # Trailing stats over full windows only (min_periods = window hours), then
+    # shifted 24 h so the value at t summarizes (t-24h-window, t-24h].
+    roll7 = s.rolling("7D", min_periods=168).mean()
+    L["roll7_mean"] = roll7.shift(freq="24h").reindex(index)
+    neg30 = (s < 0).astype(float).rolling("30D", min_periods=720).mean()
+    L["neg_share_30d"] = neg30.shift(freq="24h").reindex(index)
+    return L
+
+
 # ---------------------------------------------------------------------------
 # Training
 # ---------------------------------------------------------------------------
@@ -356,11 +385,16 @@ def train_models(dataset: pd.DataFrame, val_days: int = 90) -> tuple[dict, dict]
     tr, va = df[df.index <= cutoff], df[df.index > cutoff]
     print(f"[train] {len(tr):,} train rows through {cutoff:%Y-%m-%d}, {len(va):,} validation rows")
 
+    # Recency weighting: influence halves every 180 days of age, so the models
+    # track the current price regime instead of averaging over three years.
+    age_days = (tr.index.max() - tr.index).total_seconds() / 86400.0
+    weights = np.asarray(0.5 ** (age_days / 180.0))
+
     models = {}
     for q in (0.1, 0.5, 0.9):
         print(f"[train] fitting quantile {q:.2f} model")
         m = _make_model(q)
-        m.fit(tr[FEATURES], tr["lmp"])
+        m.fit(tr[FEATURES], tr["lmp"], sample_weight=weights)
         models[q] = m
 
     p10 = models[0.1].predict(va[FEATURES])
@@ -371,19 +405,42 @@ def train_models(dataset: pd.DataFrame, val_days: int = 90) -> tuple[dict, dict]
     naive = dataset["lmp"].shift(24 * 7).reindex(va.index).to_numpy()  # same hour last week
     mask = ~np.isnan(naive)
 
+    # Lags-only reference (no weather, same split/weights): quantifies what
+    # weather adds beyond regime anchoring.
+    lags_only = LAG_FEATURES + CALENDAR_FEATURES
+    m_lo = _make_model(0.5)
+    m_lo.fit(tr[lags_only], tr["lmp"], sample_weight=weights)
+    p50_lo = m_lo.predict(va[lags_only])
+
     metrics = {
         "val_start": str(va.index.min()),
         "val_end": str(va.index.max()),
         "mae_p50": float(np.mean(np.abs(y - p50))),
         "rmse_p50": float(np.sqrt(np.mean((y - p50) ** 2))),
         "band_coverage_p10_p90": float(np.mean((y >= np.minimum(p10, p50)) & (y <= np.maximum(p90, p50)))),
+        "bias_p50": float(np.mean(p50 - y)),
         "mae_naive_weekly": float(np.mean(np.abs(y[mask] - naive[mask]))) if mask.any() else float("nan"),
+        "mae_lags_only": float(np.mean(np.abs(y - p50_lo))),
+        "rmse_lags_only": float(np.sqrt(np.mean((y - p50_lo) ** 2))),
     }
     print(
         f"[train] validation MAE {metrics['mae_p50']:.2f} $/MWh | RMSE {metrics['rmse_p50']:.2f} "
         f"| P10-P90 coverage {metrics['band_coverage_p10_p90']:.0%} "
+        f"| bias {metrics['bias_p50']:+.2f} "
         f"| weekly-persistence MAE {metrics['mae_naive_weekly']:.2f}"
     )
+    print(
+        f"[train] lags-only (no weather) MAE {metrics['mae_lags_only']:.2f} "
+        f"| RMSE {metrics['rmse_lags_only']:.2f} "
+        f"| weather adds {metrics['mae_lags_only'] - metrics['mae_p50']:+.2f} MAE"
+    )
+    gates = [
+        ("beats weekly-persistence MAE", metrics["mae_p50"] < metrics["mae_naive_weekly"]),
+        ("P10-P90 coverage in [60%, 98%]", 0.60 <= metrics["band_coverage_p10_p90"] <= 0.98),
+        ("|bias| < 3 $/MWh", abs(metrics["bias_p50"]) < 3.0),
+    ]
+    for name, ok in gates:
+        print(f"[gates] {'PASS' if ok else 'FAIL'}: {name}")
     return models, metrics
 
 
@@ -406,21 +463,44 @@ def estimate_for_frame(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def predict_date(bundle: dict, target: date, out_dir: Path) -> pd.DataFrame:
+def predict_date(bundle: dict, target: date, out_dir: Path, data_dir: Path) -> pd.DataFrame:
     today_la = pd.Timestamp.now(tz=LA_TZ).date()
     days_ahead = (target - today_la).days
     if days_ahead > 15:
         raise SystemExit(f"{target} is beyond the ~16 day weather forecast horizon.")
     forecast_days = int(np.clip(days_ahead + 2, 3, 16))
 
+    # Refresh the LMP cache so lag features for the target date are current.
+    # lag_1d needs D-1 and lag_7d needs D-7, both published before the DAM bid.
+    node = bundle["node"]
+    print("[predict] refreshing DAM LMP cache for price-lag features")
+    refresh_end = min(target, today_la + timedelta(days=1))
+    try:
+        lmp = fetch_dam_lmp(node, today_la - timedelta(days=14), refresh_end, data_dir)
+    except Exception as e:  # noqa: BLE001 - stale cache may still cover the lags
+        print(f"[predict] WARNING: LMP refresh failed ({e}); falling back to cached prices")
+        lmp = _load_cache(data_dir / f"lmp_{node}.csv")
+        if lmp is None:
+            raise SystemExit("No LMP cache available for lag features. Run `fetch` first.")
+
     print(f"[predict] fetching weather forecast ({forecast_days} days ahead, 2 days back)")
     wx = fetch_weather_forecast(forecast_days=forecast_days, past_days=2)
     X = build_features(wx)
+    X = X.join(build_lag_features(lmp["lmp"], X.index))
 
     la_dates = np.array(X.index.tz_convert(LA_TZ).date)
     sel = X[la_dates == target]
     if sel.empty:
         raise SystemExit(f"No forecast hours found for {target}. Try a nearer date.")
+
+    lag_cols = [f for f in LAG_FEATURES if f in bundle["features"]]
+    if lag_cols and sel[lag_cols].isna().to_numpy().any():
+        raise SystemExit(
+            f"Price-lag features incomplete for {target}: LMP cache covers through "
+            f"{lmp.index.max():%Y-%m-%d %H:%M} UTC but lag_1d needs D-1, lag_7d needs D-7, "
+            f"and the rolling stats need the trailing 30 days. Predict no further out than "
+            f"tomorrow, or rebuild history with `fetch`."
+        )
 
     est = estimate_for_frame(bundle, sel)
     pt = est.index.tz_convert(LA_TZ)
@@ -435,7 +515,6 @@ def predict_date(bundle: dict, target: date, out_dir: Path) -> pd.DataFrame:
     )
     table.index.name = "interval_start_pt"
 
-    node = bundle["node"]
     print(f"\nCAISO DAM {node} weather-driven estimate for {target} ($/MWh)\n")
     print(table.to_string())
     print(
@@ -519,6 +598,8 @@ def selftest() -> None:
         + rng.normal(0, 6, n)
         + np.where(rng.random(n) < 0.01, rng.exponential(40, n), 0.0)
     )
+    y = pd.Series(y, index=idx, name="lmp")
+    X = X.join(build_lag_features(y, idx))
     dataset = X.copy()
     dataset["lmp"] = y
 
@@ -559,7 +640,19 @@ def cmd_train(args) -> None:
     if lmp is None or wx is None:
         raise SystemExit("Missing cached data. Run `fetch` first.")
 
+    # Secular-vs-seasonal diagnostic: same season, one year apart.
+    s = lmp["lmp"]
+    pt = s.index.tz_convert(LA_TZ)
+    for yr in (2025, 2026):
+        seg = s[(pt.year == yr) & (pt.month >= 4) & (pt.month <= 6)]
+        if len(seg):
+            print(
+                f"[diag] Apr-Jun {yr}: mean {seg.mean():.2f} $/MWh, "
+                f"negative-hour share {(seg < 0).mean():.1%}, n={len(seg):,}"
+            )
+
     X = build_features(wx)
+    X = X.join(build_lag_features(lmp["lmp"], X.index))
     dataset = X.join(lmp["lmp"], how="inner")
     models, metrics = train_models(dataset, val_days=args.val_days)
 
@@ -588,7 +681,7 @@ def cmd_predict(args) -> None:
         target = date.fromisoformat(args.date)
     else:
         target = (pd.Timestamp.now(tz=LA_TZ) + pd.Timedelta(days=1)).date()
-    predict_date(bundle, target, out_dir)
+    predict_date(bundle, target, out_dir, Path(args.data_dir))
 
 
 def main() -> None:
