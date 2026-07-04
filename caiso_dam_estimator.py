@@ -1,0 +1,624 @@
+#!/usr/bin/env python3
+"""
+CAISO Day-Ahead Market (DAM) hourly price estimator driven by weather.
+
+Idea: weather moves both sides of CAISO net load. Temperature drives demand
+(AC load), irradiance drives solar output, and wind speed drives wind output.
+Net load determines where you land on the supply stack, which sets the LMP.
+So we learn a direct mapping from weather + calendar features to the hourly
+DAM LMP at a trading hub, with quantile models (P10/P50/P90) because DAM
+prices are skewed and spiky.
+
+Commands
+  selftest   Run the full pipeline on synthetic data (no network). Do this first.
+  fetch      Download historical DAM LMPs (CAISO OASIS) and weather (Open-Meteo ERA5).
+  train      Build features, fit quantile gradient boosting models, report validation stats.
+  predict    Pull the weather forecast and estimate hourly DAM prices for a target date.
+
+Data sources (free, no API keys)
+  CAISO OASIS   https://oasis.caiso.com/oasisapi/SingleZip  (PRC_LMP, market_run_id=DAM)
+  Open-Meteo    https://archive-api.open-meteo.com/v1/archive  (ERA5 history)
+                https://api.open-meteo.com/v1/forecast         (forecast)
+
+Typical usage
+  python caiso_dam_estimator.py selftest
+  python caiso_dam_estimator.py fetch --start 2023-01-01
+  python caiso_dam_estimator.py train
+  python caiso_dam_estimator.py predict                 # tomorrow (LA time)
+  python caiso_dam_estimator.py predict --date 2026-07-08
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import sys
+import time
+import zipfile
+from datetime import date, timedelta
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+import requests
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+LA_TZ = "America/Los_Angeles"
+
+# Trading hubs: TH_SP15_GEN-APND, TH_NP15_GEN-APND, TH_ZP26_GEN-APND.
+# DLAPs also work, e.g. DLAP_SCE-APND, DLAP_PGAE-APND, DLAP_SDGE-APND.
+DEFAULT_NODE = "TH_SP15_GEN-APND"
+
+# (name, lat, lon, load weight). Rough weighting of CAISO demand centers.
+LOAD_CITIES = [
+    ("los_angeles", 34.05, -118.24, 0.34),
+    ("san_diego", 32.72, -117.16, 0.14),
+    ("san_jose", 37.34, -121.89, 0.20),
+    ("sacramento", 38.58, -121.49, 0.16),
+    ("fresno", 36.74, -119.79, 0.16),
+]
+
+# Major wind resource areas (10m wind speed used for train/predict consistency).
+WIND_SITES = [
+    ("tehachapi", 35.10, -118.30),
+    ("altamont", 37.73, -121.65),
+    ("san_gorgonio", 33.92, -116.55),
+]
+
+# Major utility-scale solar regions.
+SOLAR_SITES = [
+    ("mojave", 35.05, -118.15),
+    ("desert_center", 33.71, -115.40),
+    ("westlands", 36.30, -120.20),
+]
+
+HOURLY_VARS = [
+    "temperature_2m",
+    "relative_humidity_2m",
+    "shortwave_radiation",
+    "wind_speed_10m",
+    "cloud_cover",
+]
+
+OASIS_URL = "https://oasis.caiso.com/oasisapi/SingleZip"
+OASIS_CHUNK_DAYS = 25          # PRC_LMP requests are capped at 31 days
+OASIS_SLEEP_SECONDS = 5        # OASIS asks for at most one request every 5 s
+ARCHIVE_LAG_DAYS = 7           # ERA5 archive trails realtime by ~5 days
+
+FEATURES = [
+    "temp", "rh", "cloud", "cdd", "hdd",
+    "rad_city", "rad_solar", "wind", "wind_pw",
+    "tmax_day", "tmax_prev", "temp_lag24",
+    "hour", "dow", "month", "is_weekend", "is_holiday",
+    "hour_sin", "hour_cos", "doy_sin", "doy_cos",
+]
+
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": "caiso-dam-estimator/0.1"})
+
+
+# ---------------------------------------------------------------------------
+# Small cache helpers (CSV keeps dependencies light)
+# ---------------------------------------------------------------------------
+
+def _save_cache(df: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(path, index_label="ts_utc")
+
+
+def _load_cache(path: Path) -> pd.DataFrame | None:
+    if not path.exists():
+        return None
+    df = pd.read_csv(path, index_col="ts_utc")
+    df.index = pd.to_datetime(df.index, utc=True)
+    return df.sort_index()
+
+
+# ---------------------------------------------------------------------------
+# CAISO OASIS: historical DAM LMPs
+# ---------------------------------------------------------------------------
+
+def _oasis_lmp_chunk(node: str, start_d: date, end_d: date) -> pd.DataFrame:
+    """One OASIS PRC_LMP request, [start_d, end_d) in UTC. Returns the raw CSV."""
+    params = {
+        "queryname": "PRC_LMP",
+        "market_run_id": "DAM",
+        "node": node,
+        "startdatetime": f"{start_d:%Y%m%d}T00:00-0000",
+        "enddatetime": f"{end_d:%Y%m%d}T00:00-0000",
+        "version": "12",
+        "resultformat": "6",
+    }
+    last_err: Exception | None = None
+    for attempt in range(4):
+        try:
+            r = SESSION.get(OASIS_URL, params=params, timeout=120)
+            r.raise_for_status()
+            zf = zipfile.ZipFile(io.BytesIO(r.content))
+            name = zf.namelist()[0]
+            if name.lower().endswith(".xml"):
+                snippet = zf.read(name)[:400].decode(errors="replace")
+                raise RuntimeError(f"OASIS returned an error document: {snippet}")
+            return pd.read_csv(zf.open(name))
+        except Exception as e:  # noqa: BLE001 - retry on anything, OASIS is flaky
+            last_err = e
+            if attempt < 3:
+                time.sleep(10 * (attempt + 1))
+    raise RuntimeError(f"OASIS request failed after retries: {last_err}")
+
+
+def _parse_oasis_lmp(raw: pd.DataFrame) -> pd.Series:
+    """Extract the total LMP series (UTC index) from an OASIS PRC_LMP CSV."""
+    df = raw
+    if "LMP_TYPE" in df.columns:
+        df = df[df["LMP_TYPE"] == "LMP"]
+    elif "XML_DATA_ITEM" in df.columns:
+        df = df[df["XML_DATA_ITEM"].astype(str).str.contains("LMP_PRC")]
+    value_col = next((c for c in ("MW", "VALUE", "PRC") if c in df.columns), None)
+    if value_col is None or "INTERVALSTARTTIME_GMT" not in df.columns:
+        raise RuntimeError(f"Unexpected OASIS CSV columns: {list(raw.columns)}")
+    ts = pd.to_datetime(df["INTERVALSTARTTIME_GMT"], utc=True)
+    s = pd.Series(pd.to_numeric(df[value_col], errors="coerce").values, index=ts, name="lmp")
+    return s[~s.index.duplicated(keep="last")].sort_index()
+
+
+def fetch_dam_lmp(node: str, start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    """Download DAM LMPs for [start, end), incrementally extending the local cache."""
+    cache = data_dir / f"lmp_{node}.csv"
+    existing = _load_cache(cache)
+    fetch_from = start
+    if existing is not None and len(existing):
+        fetch_from = max(fetch_from, (existing.index.max() + pd.Timedelta(hours=1)).date())
+    if fetch_from >= end:
+        print(f"[lmp] cache already covers through {existing.index.max():%Y-%m-%d %H:%M} UTC")
+        return existing
+
+    chunks = [] if existing is None else [existing["lmp"]]
+    d = fetch_from
+    n_req = int(np.ceil((end - fetch_from).days / OASIS_CHUNK_DAYS))
+    i = 0
+    while d < end:
+        d2 = min(d + timedelta(days=OASIS_CHUNK_DAYS), end)
+        i += 1
+        print(f"[lmp] OASIS {node} {d} -> {d2}  ({i}/{n_req})")
+        chunks.append(_parse_oasis_lmp(_oasis_lmp_chunk(node, d, d2)))
+        d = d2
+        if d < end:
+            time.sleep(OASIS_SLEEP_SECONDS)
+
+    lmp = pd.concat(chunks).sort_index()
+    lmp = lmp[~lmp.index.duplicated(keep="last")]
+    out = lmp.to_frame("lmp")
+    _save_cache(out, cache)
+    print(f"[lmp] cached {len(out):,} hourly rows -> {cache}")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Open-Meteo: historical (ERA5) and forecast weather
+# ---------------------------------------------------------------------------
+
+def _all_sites() -> list[tuple[str, float, float]]:
+    return [(n, la, lo) for n, la, lo, _ in LOAD_CITIES] + WIND_SITES + SOLAR_SITES
+
+
+def _openmeteo_request(base_url: str, extra: dict) -> pd.DataFrame:
+    sites = _all_sites()
+    params = {
+        "latitude": ",".join(f"{la:.4f}" for _, la, _ in sites),
+        "longitude": ",".join(f"{lo:.4f}" for _, _, lo in sites),
+        "hourly": ",".join(HOURLY_VARS),
+        "timezone": "UTC",
+        "wind_speed_unit": "ms",
+        **extra,
+    }
+    r = SESSION.get(base_url, params=params, timeout=120)
+    r.raise_for_status()
+    js = r.json()
+    if isinstance(js, dict):
+        js = [js]
+    frames = []
+    for (name, _, _), blob in zip(sites, js):
+        h = blob["hourly"]
+        idx = pd.to_datetime(h["time"], utc=True)
+        frames.append(pd.DataFrame({f"{v}__{name}": h[v] for v in HOURLY_VARS}, index=idx))
+    wx = pd.concat(frames, axis=1)
+    return wx[~wx.index.duplicated(keep="last")].sort_index()
+
+
+def fetch_weather_history(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    """ERA5 reanalysis for [start, end), chunked by year, incrementally cached."""
+    cache = data_dir / "weather_history.csv"
+    existing = _load_cache(cache)
+    fetch_from = start
+    if existing is not None and len(existing):
+        fetch_from = max(fetch_from, (existing.index.max() + pd.Timedelta(hours=1)).date())
+    if fetch_from >= end:
+        print(f"[wx] cache already covers through {existing.index.max():%Y-%m-%d %H:%M} UTC")
+        return existing
+
+    chunks = [] if existing is None else [existing]
+    d = fetch_from
+    while d < end:
+        d2 = min(d + timedelta(days=365), end)
+        print(f"[wx] Open-Meteo archive {d} -> {d2}")
+        chunks.append(
+            _openmeteo_request(
+                "https://archive-api.open-meteo.com/v1/archive",
+                {"start_date": f"{d:%Y-%m-%d}", "end_date": f"{d2 - timedelta(days=1):%Y-%m-%d}"},
+            )
+        )
+        d = d2
+        if d < end:
+            time.sleep(1)
+
+    wx = pd.concat(chunks).sort_index()
+    wx = wx[~wx.index.duplicated(keep="last")]
+    _save_cache(wx, cache)
+    print(f"[wx] cached {len(wx):,} hourly rows x {wx.shape[1]} columns -> {cache}")
+    return wx
+
+
+def fetch_weather_forecast(forecast_days: int = 7, past_days: int = 2) -> pd.DataFrame:
+    return _openmeteo_request(
+        "https://api.open-meteo.com/v1/forecast",
+        {"forecast_days": int(forecast_days), "past_days": int(past_days)},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Feature engineering (shared by train and predict)
+# ---------------------------------------------------------------------------
+
+def build_features(wx: pd.DataFrame) -> pd.DataFrame:
+    """Turn the wide per-site weather frame into model features (UTC hourly index)."""
+    import holidays as _holidays
+
+    X = pd.DataFrame(index=wx.index)
+    wsum = sum(w for *_, w in LOAD_CITIES)
+
+    def city_wavg(var: str) -> pd.Series:
+        return sum(wx[f"{var}__{n}"] * w for n, _, _, w in LOAD_CITIES) / wsum
+
+    temp = city_wavg("temperature_2m")
+    X["temp"] = temp
+    X["rh"] = city_wavg("relative_humidity_2m")
+    X["cloud"] = city_wavg("cloud_cover")
+    X["rad_city"] = city_wavg("shortwave_radiation")
+
+    # Degree measures around comfort band (deg C)
+    X["cdd"] = (temp - 18.0).clip(lower=0.0)
+    X["hdd"] = (15.0 - temp).clip(lower=0.0)
+
+    # Renewable supply proxies
+    X["rad_solar"] = wx[[f"shortwave_radiation__{n}" for n, _, _ in SOLAR_SITES]].mean(axis=1)
+    ws = wx[[f"wind_speed_10m__{n}" for n, _, _ in WIND_SITES]].mean(axis=1)
+    X["wind"] = ws
+    X["wind_pw"] = (ws.clip(0.0, 15.0) / 15.0) ** 3  # crude turbine power curve
+
+    # Heat persistence: today's and yesterday's daily max temp (LA calendar days)
+    la_idx = X.index.tz_convert(LA_TZ)
+    la_date = pd.Series(la_idx.date, index=X.index)
+    X["tmax_day"] = temp.groupby(la_date).transform("max")
+    daily_max = temp.groupby(la_date).max()
+    prev_map = daily_max.shift(1)
+    X["tmax_prev"] = la_date.map(prev_map)
+    X["temp_lag24"] = temp.shift(24)
+
+    # Calendar
+    X["hour"] = la_idx.hour
+    X["dow"] = la_idx.dayofweek
+    X["month"] = la_idx.month
+    X["is_weekend"] = (X["dow"] >= 5).astype(int)
+    years = range(la_idx.min().year, la_idx.max().year + 1)
+    hols = _holidays.country_holidays("US", subdiv="CA", years=years)
+    X["is_holiday"] = la_date.map(lambda d: int(d in hols))
+
+    X["hour_sin"] = np.sin(2 * np.pi * X["hour"] / 24.0)
+    X["hour_cos"] = np.cos(2 * np.pi * X["hour"] / 24.0)
+    doy = la_idx.dayofyear
+    X["doy_sin"] = np.sin(2 * np.pi * doy / 365.25)
+    X["doy_cos"] = np.cos(2 * np.pi * doy / 365.25)
+    return X
+
+
+# ---------------------------------------------------------------------------
+# Training
+# ---------------------------------------------------------------------------
+
+def _make_model(quantile: float):
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    return HistGradientBoostingRegressor(
+        loss="quantile",
+        quantile=quantile,
+        max_iter=500,
+        learning_rate=0.06,
+        max_leaf_nodes=63,
+        min_samples_leaf=35,
+        l2_regularization=1.0,
+        random_state=0,
+    )
+
+
+def train_models(dataset: pd.DataFrame, val_days: int = 90) -> tuple[dict, dict]:
+    """dataset: FEATURES columns + 'lmp'. Returns (models_by_quantile, metrics)."""
+    df = dataset.dropna(subset=FEATURES + ["lmp"]).sort_index()
+    if len(df) < 24 * 120:
+        raise RuntimeError(f"Only {len(df)} rows after joining. Fetch more history first.")
+
+    cutoff = df.index.max() - pd.Timedelta(days=val_days)
+    tr, va = df[df.index <= cutoff], df[df.index > cutoff]
+    print(f"[train] {len(tr):,} train rows through {cutoff:%Y-%m-%d}, {len(va):,} validation rows")
+
+    models = {}
+    for q in (0.1, 0.5, 0.9):
+        print(f"[train] fitting quantile {q:.2f} model")
+        m = _make_model(q)
+        m.fit(tr[FEATURES], tr["lmp"])
+        models[q] = m
+
+    p10 = models[0.1].predict(va[FEATURES])
+    p50 = models[0.5].predict(va[FEATURES])
+    p90 = models[0.9].predict(va[FEATURES])
+    y = va["lmp"].to_numpy()
+
+    naive = dataset["lmp"].shift(24 * 7).reindex(va.index).to_numpy()  # same hour last week
+    mask = ~np.isnan(naive)
+
+    metrics = {
+        "val_start": str(va.index.min()),
+        "val_end": str(va.index.max()),
+        "mae_p50": float(np.mean(np.abs(y - p50))),
+        "rmse_p50": float(np.sqrt(np.mean((y - p50) ** 2))),
+        "band_coverage_p10_p90": float(np.mean((y >= np.minimum(p10, p50)) & (y <= np.maximum(p90, p50)))),
+        "mae_naive_weekly": float(np.mean(np.abs(y[mask] - naive[mask]))) if mask.any() else float("nan"),
+    }
+    print(
+        f"[train] validation MAE {metrics['mae_p50']:.2f} $/MWh | RMSE {metrics['rmse_p50']:.2f} "
+        f"| P10-P90 coverage {metrics['band_coverage_p10_p90']:.0%} "
+        f"| weekly-persistence MAE {metrics['mae_naive_weekly']:.2f}"
+    )
+    return models, metrics
+
+
+# ---------------------------------------------------------------------------
+# Prediction
+# ---------------------------------------------------------------------------
+
+def estimate_for_frame(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
+    feats = bundle["features"]
+    missing = [f for f in feats if f not in X.columns]
+    if missing:
+        raise RuntimeError(f"Feature columns missing at predict time: {missing}")
+    Xs = X[feats]
+    p10 = bundle["models"][0.1].predict(Xs)
+    p50 = bundle["models"][0.5].predict(Xs)
+    p90 = bundle["models"][0.9].predict(Xs)
+    out = pd.DataFrame(
+        {"p10": np.minimum(p10, p50), "p50": p50, "p90": np.maximum(p90, p50)}, index=X.index
+    )
+    return out
+
+
+def predict_date(bundle: dict, target: date, out_dir: Path) -> pd.DataFrame:
+    today_la = pd.Timestamp.now(tz=LA_TZ).date()
+    days_ahead = (target - today_la).days
+    if days_ahead > 15:
+        raise SystemExit(f"{target} is beyond the ~16 day weather forecast horizon.")
+    forecast_days = int(np.clip(days_ahead + 2, 3, 16))
+
+    print(f"[predict] fetching weather forecast ({forecast_days} days ahead, 2 days back)")
+    wx = fetch_weather_forecast(forecast_days=forecast_days, past_days=2)
+    X = build_features(wx)
+
+    la_dates = np.array(X.index.tz_convert(LA_TZ).date)
+    sel = X[la_dates == target]
+    if sel.empty:
+        raise SystemExit(f"No forecast hours found for {target}. Try a nearer date.")
+
+    est = estimate_for_frame(bundle, sel)
+    pt = est.index.tz_convert(LA_TZ)
+    table = pd.DataFrame(
+        {
+            "he_pt": pt.hour + 1,
+            "p10": est["p10"].round(2),
+            "p50": est["p50"].round(2),
+            "p90": est["p90"].round(2),
+        },
+        index=pt.strftime("%Y-%m-%d %H:%M"),
+    )
+    table.index.name = "interval_start_pt"
+
+    node = bundle["node"]
+    print(f"\nCAISO DAM {node} weather-driven estimate for {target} ($/MWh)\n")
+    print(table.to_string())
+    print(
+        f"\nDaily avg P50 {est['p50'].mean():.2f} | on-peak (HE7-22) P50 "
+        f"{est['p50'][(table['he_pt'] >= 7) & (table['he_pt'] <= 22)].mean():.2f}"
+    )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / f"dam_{node}_{target}.csv"
+    table.to_csv(csv_path)
+
+    png_path = out_dir / f"dam_{node}_{target}.png"
+    _plot_curve(table, node, target, png_path)
+    print(f"[predict] saved {csv_path} and {png_path}")
+    return table
+
+
+def _plot_curve(table: pd.DataFrame, node: str, target: date, path: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    x = table["he_pt"].to_numpy()
+    fig, ax = plt.subplots(figsize=(9, 4.5))
+    ax.fill_between(x, table["p10"], table["p90"], alpha=0.25, label="P10-P90")
+    ax.plot(x, table["p50"], marker="o", lw=2, label="P50")
+    ax.set_xlabel("Hour ending (Pacific)")
+    ax.set_ylabel("$/MWh")
+    ax.set_title(f"CAISO DAM {node} - {target} (weather-driven estimate)")
+    ax.set_xticks(range(1, len(x) + 1, 2))
+    ax.grid(alpha=0.3)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Self test on synthetic data (no network required)
+# ---------------------------------------------------------------------------
+
+def selftest() -> None:
+    print("[selftest] generating synthetic weather and prices (no network)")
+    rng = np.random.default_rng(0)
+    idx = pd.date_range("2024-01-01", periods=24 * 420, freq="h", tz="UTC")
+    n = len(idx)
+    la_hour = idx.tz_convert(LA_TZ).hour.to_numpy()
+    doy = idx.dayofyear.to_numpy()
+
+    def temp_series(base: float) -> np.ndarray:
+        seasonal = 9.0 * np.sin(2 * np.pi * (doy - 100) / 365.25)
+        diurnal = 6.0 * np.sin(2 * np.pi * (la_hour - 9) / 24.0)
+        return base + seasonal + diurnal + rng.normal(0, 1.5, n)
+
+    sun = np.maximum(0.0, np.sin(np.pi * (la_hour - 6) / 12.0))
+    data = {}
+    for name, _, _, _ in LOAD_CITIES:
+        data[f"temperature_2m__{name}"] = temp_series(17.0 + rng.normal(0, 1))
+        data[f"relative_humidity_2m__{name}"] = np.clip(55 + rng.normal(0, 8, n), 5, 100)
+        data[f"shortwave_radiation__{name}"] = 750 * sun * (1 - 0.3 * rng.random(n))
+        data[f"wind_speed_10m__{name}"] = np.abs(rng.normal(4, 2, n))
+        data[f"cloud_cover__{name}"] = np.clip(rng.normal(30, 20, n), 0, 100)
+    for name, _, _ in WIND_SITES + SOLAR_SITES:
+        data[f"temperature_2m__{name}"] = temp_series(18.0)
+        data[f"relative_humidity_2m__{name}"] = np.clip(45 + rng.normal(0, 8, n), 5, 100)
+        data[f"shortwave_radiation__{name}"] = 850 * sun * (1 - 0.2 * rng.random(n))
+        data[f"wind_speed_10m__{name}"] = np.abs(rng.normal(6, 3, n))
+        data[f"cloud_cover__{name}"] = np.clip(rng.normal(20, 15, n), 0, 100)
+    wx = pd.DataFrame(data, index=idx)
+
+    X = build_features(wx)
+    evening = ((X["hour"] >= 18) & (X["hour"] <= 21)).astype(float)
+    y = (
+        32.0
+        + 3.0 * X["cdd"]
+        + 1.0 * X["hdd"]
+        - 0.035 * X["rad_solar"]
+        - 8.0 * X["wind_pw"]
+        + 12.0 * evening
+        + rng.normal(0, 6, n)
+        + np.where(rng.random(n) < 0.01, rng.exponential(40, n), 0.0)
+    )
+    dataset = X.copy()
+    dataset["lmp"] = y
+
+    models, metrics = train_models(dataset, val_days=45)
+    assert metrics["mae_p50"] < 10.0, f"selftest MAE too high: {metrics['mae_p50']:.2f}"
+    assert 0.55 <= metrics["band_coverage_p10_p90"] <= 0.99, "selftest band coverage off"
+
+    bundle = {"models": models, "features": FEATURES, "node": "SELFTEST"}
+    target = idx[-30].tz_convert(LA_TZ).date()
+    la_dates = np.array(X.index.tz_convert(LA_TZ).date)
+    sel = X[la_dates == target]
+    est = estimate_for_frame(bundle, sel)
+    assert len(est) >= 23, f"expected ~24 hourly rows, got {len(est)}"
+    print(f"[selftest] produced {len(est)} hourly estimates for {target}")
+    print("[selftest] OK - environment and pipeline logic look good")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def cmd_fetch(args) -> None:
+    data_dir = Path(args.data_dir)
+    start = date.fromisoformat(args.start)
+    today = pd.Timestamp.now(tz="UTC").date()
+    lmp_end = date.fromisoformat(args.end) if args.end else today
+    wx_end = min(lmp_end, today - timedelta(days=ARCHIVE_LAG_DAYS))
+
+    fetch_dam_lmp(args.node, start, lmp_end, data_dir)
+    fetch_weather_history(start, wx_end, data_dir)
+    print("[fetch] done")
+
+
+def cmd_train(args) -> None:
+    data_dir, model_dir = Path(args.data_dir), Path(args.model_dir)
+    lmp = _load_cache(data_dir / f"lmp_{args.node}.csv")
+    wx = _load_cache(data_dir / "weather_history.csv")
+    if lmp is None or wx is None:
+        raise SystemExit("Missing cached data. Run `fetch` first.")
+
+    X = build_features(wx)
+    dataset = X.join(lmp["lmp"], how="inner")
+    models, metrics = train_models(dataset, val_days=args.val_days)
+
+    model_dir.mkdir(parents=True, exist_ok=True)
+    bundle = {
+        "models": models,
+        "features": FEATURES,
+        "node": args.node,
+        "metrics": metrics,
+        "trained_at": str(pd.Timestamp.now(tz="UTC")),
+        "train_rows": int(len(dataset.dropna())),
+    }
+    path = model_dir / f"dam_{args.node}.joblib"
+    joblib.dump(bundle, path)
+    print(f"[train] saved model bundle -> {path}")
+
+
+def cmd_predict(args) -> None:
+    model_dir, out_dir = Path(args.model_dir), Path(args.out_dir)
+    path = model_dir / f"dam_{args.node}.joblib"
+    if not path.exists():
+        raise SystemExit(f"No trained model at {path}. Run `train` first.")
+    bundle = joblib.load(path)
+
+    if args.date:
+        target = date.fromisoformat(args.date)
+    else:
+        target = (pd.Timestamp.now(tz=LA_TZ) + pd.Timedelta(days=1)).date()
+    predict_date(bundle, target, out_dir)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Weather-driven CAISO DAM price estimator")
+    p.add_argument("--node", default=DEFAULT_NODE, help="OASIS node (default SP15 trading hub)")
+    p.add_argument("--data-dir", default="data")
+    p.add_argument("--model-dir", default="models")
+    p.add_argument("--out-dir", default="forecasts")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    f = sub.add_parser("fetch", help="download historical LMPs and weather")
+    f.add_argument("--start", default="2023-01-01")
+    f.add_argument("--end", default=None, help="exclusive end date, default today")
+
+    t = sub.add_parser("train", help="fit quantile models on cached data")
+    t.add_argument("--val-days", type=int, default=90)
+
+    pr = sub.add_parser("predict", help="estimate hourly DAM prices for a date")
+    pr.add_argument("--date", default=None, help="YYYY-MM-DD, default tomorrow (LA time)")
+
+    sub.add_parser("selftest", help="run pipeline on synthetic data, no network")
+
+    args = p.parse_args()
+    if args.cmd == "fetch":
+        cmd_fetch(args)
+    elif args.cmd == "train":
+        cmd_train(args)
+    elif args.cmd == "predict":
+        cmd_predict(args)
+    elif args.cmd == "selftest":
+        selftest()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
