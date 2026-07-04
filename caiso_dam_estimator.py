@@ -135,7 +135,9 @@ def _oasis_lmp_chunk(node: str, start_d: date, end_d: date) -> pd.DataFrame:
     last_err: Exception | None = None
     for attempt in range(4):
         try:
-            r = SESSION.get(OASIS_URL, params=params, timeout=120)
+            # Reports for older data (near the ~39-month retention edge) are
+            # generated on demand server-side and can take 2-3 minutes.
+            r = SESSION.get(OASIS_URL, params=params, timeout=600)
             r.raise_for_status()
             zf = zipfile.ZipFile(io.BytesIO(r.content))
             name = zf.namelist()[0]
