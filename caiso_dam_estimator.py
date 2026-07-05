@@ -97,6 +97,18 @@ OASIS_URL = "https://oasis.caiso.com/oasisapi/SingleZip"
 OASIS_CHUNK_DAYS = 25          # PRC_LMP requests are capped at 31 days
 OASIS_SLEEP_SECONDS = 5        # OASIS asks for at most one request every 5 s
 ARCHIVE_LAG_DAYS = 7           # ERA5 archive trails realtime by ~5 days
+HISTFCST_LAG_DAYS = 2          # Historical Forecast archive trails ~2 days
+
+# Forecast-vintage weather (Previous Runs API). Full 35-variable archive floor
+# probed at ~2024-01-25; Feb 2024 is the clean start. The seam hour is the
+# PROVISIONAL issue-availability boundary: previous_dayN implies an init ~24N h
+# before each valid time, and we treat inits up to 16:00 UTC (~09:00 PDT) on
+# the issue day as available. Runs publish ~3-5h after init, so this is
+# optimistic near the boundary - validated/adjusted via data/wx_snapshots
+# comparisons (see HORIZON_AUDIT.md).
+PREVRUN_START = date(2024, 2, 1)
+PREVRUN_VARS = [f"{v}_previous_day{d}" for v in HOURLY_VARS for d in range(1, 8)]
+SEAM_UTC_HOUR = 16
 
 WEATHER_FEATURES = [
     "temp", "rh", "cloud", "cdd", "hdd",
@@ -129,15 +141,16 @@ ISO_FEATURES = ["load_fc", "solar_fc", "wind_fc", "net_load_fc"]
 
 FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES + FUEL_FEATURES + ISO_FEATURES
 
-# Far-horizon feature set (D+3 and beyond): issue-relative price features.
+# Far-horizon feature set (D+2 and beyond): issue-relative price features.
 # For a target day T issued at horizon k, the last published delivery day is
 # the issue day I = T-k (DAM prices for day X publish ~13:00 PT on X-1), so
 # lag_recent reads the same PT hour on I and the regime windows end at I.
-# horizon_days lets one model serve k = 3..7; training samples each historical
-# day at all five horizons with the correctly shifted features.
+# horizon_days lets one model serve k = 2..7 (k=2 is reachable at predict via
+# the near-source fallback and scored by the backtest, so it must be in the
+# trained support); training samples each historical day at every horizon.
 ISSUE_PRICE_FEATURES = ["lag_recent", "roll7_iss", "neg_share_30d_iss"]
 FAR_FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + ISSUE_PRICE_FEATURES + ["horizon_days"]
-FAR_TRAIN_HORIZONS = range(3, 8)
+FAR_TRAIN_HORIZONS = range(2, 8)
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "caiso-dam-estimator/0.1"})
@@ -319,52 +332,64 @@ def _all_sites() -> list[tuple[str, float, float]]:
     return [(n, la, lo) for n, la, lo, _ in LOAD_CITIES] + WIND_SITES + SOLAR_SITES
 
 
-def _openmeteo_request(base_url: str, extra: dict) -> pd.DataFrame:
+def _openmeteo_request(base_url: str, extra: dict, hourly_vars: list[str] | None = None) -> pd.DataFrame:
     sites = _all_sites()
+    hourly_vars = HOURLY_VARS if hourly_vars is None else hourly_vars
     params = {
         "latitude": ",".join(f"{la:.4f}" for _, la, _ in sites),
         "longitude": ",".join(f"{lo:.4f}" for _, _, lo in sites),
-        "hourly": ",".join(HOURLY_VARS),
+        "hourly": ",".join(hourly_vars),
         "timezone": "UTC",
         "wind_speed_unit": "ms",
         **extra,
     }
-    r = SESSION.get(base_url, params=params, timeout=120)
-    r.raise_for_status()
-    js = r.json()
+    last_err: Exception | None = None
+    for attempt in range(4):
+        try:
+            r = SESSION.get(base_url, params=params, timeout=120)
+            r.raise_for_status()
+            js = r.json()
+            break
+        except Exception as e:  # noqa: BLE001 - transient 429/5xx during multi-chunk backfills
+            last_err = e
+            if attempt < 3:
+                time.sleep(5 * (attempt + 1))
+    else:
+        raise RuntimeError(f"Open-Meteo request failed after retries: {last_err}")
     if isinstance(js, dict):
         js = [js]
     frames = []
     for (name, _, _), blob in zip(sites, js):
         h = blob["hourly"]
         idx = pd.to_datetime(h["time"], utc=True)
-        frames.append(pd.DataFrame({f"{v}__{name}": h[v] for v in HOURLY_VARS}, index=idx))
+        frames.append(pd.DataFrame({f"{v}__{name}": h[v] for v in hourly_vars}, index=idx))
     wx = pd.concat(frames, axis=1)
     return wx[~wx.index.duplicated(keep="last")].sort_index()
 
 
-def fetch_weather_history(start: date, end: date, data_dir: Path) -> pd.DataFrame:
-    """ERA5 reanalysis for [start, end), chunked by year, incrementally cached."""
-    cache = data_dir / "weather_history.csv"
+def _fetch_openmeteo_cached(
+    cache: Path, base_url: str, hourly_vars: list[str], start: date, end: date,
+    chunk_days: int, label: str,
+) -> pd.DataFrame:
+    """Chunked incremental Open-Meteo download, mirroring the OASIS cache pattern."""
     existing = _load_cache(cache)
     fetch_from = start
     if existing is not None and len(existing):
-        fetch_from = max(fetch_from, (existing.index.max() + pd.Timedelta(hours=1)).date())
+        fetch_from = (existing.index.max() + pd.Timedelta(hours=1)).date()
     if fetch_from >= end:
-        print(f"[wx] cache already covers through {existing.index.max():%Y-%m-%d %H:%M} UTC")
+        print(f"[{label}] cache already covers through {existing.index.max():%Y-%m-%d %H:%M} UTC")
         return existing
 
     chunks = [] if existing is None else [existing]
     d = fetch_from
     while d < end:
-        d2 = min(d + timedelta(days=365), end)
-        print(f"[wx] Open-Meteo archive {d} -> {d2}")
-        chunks.append(
-            _openmeteo_request(
-                "https://archive-api.open-meteo.com/v1/archive",
-                {"start_date": f"{d:%Y-%m-%d}", "end_date": f"{d2 - timedelta(days=1):%Y-%m-%d}"},
-            )
-        )
+        d2 = min(d + timedelta(days=chunk_days), end)
+        print(f"[{label}] Open-Meteo {d} -> {d2}")
+        chunks.append(_openmeteo_request(
+            base_url,
+            {"start_date": f"{d:%Y-%m-%d}", "end_date": f"{d2 - timedelta(days=1):%Y-%m-%d}"},
+            hourly_vars,
+        ))
         d = d2
         if d < end:
             time.sleep(1)
@@ -372,8 +397,79 @@ def fetch_weather_history(start: date, end: date, data_dir: Path) -> pd.DataFram
     wx = pd.concat(chunks).sort_index()
     wx = wx[~wx.index.duplicated(keep="last")]
     _save_cache(wx, cache)
-    print(f"[wx] cached {len(wx):,} hourly rows x {wx.shape[1]} columns -> {cache}")
+    print(f"[{label}] cached {len(wx):,} hourly rows x {wx.shape[1]} columns -> {cache}")
     return wx
+
+
+def fetch_weather_history(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    """ERA5 reanalysis for [start, end), chunked by year, incrementally cached."""
+    return _fetch_openmeteo_cached(
+        data_dir / "weather_history.csv", "https://archive-api.open-meteo.com/v1/archive",
+        HOURLY_VARS, start, end, 365, "wx",
+    )
+
+
+def fetch_weather_histfcst(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    """Archived operational forecasts (~day-1 lead splice), all 5 vars to Apr 2023.
+
+    Used only as the low-weight pre-Feb-2024 splice in the near training set;
+    it is uniformly FRESHER than serve leads (0-24h vs 19-42h), so it must not
+    dominate training or supply comparison holdout inputs.
+    """
+    return _fetch_openmeteo_cached(
+        data_dir / "weather_histfcst.csv", "https://historical-forecast-api.open-meteo.com/v1/forecast",
+        HOURLY_VARS, start, end, 365, "wxh",
+    )
+
+
+def fetch_weather_prevrun(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    """Previous Runs archive: lead-specific vintages, all 5 vars x leads 1..7.
+
+    One cache with lead-suffixed columns (385 series) - a single resume pointer
+    keeps every lead's coverage aligned. 75-day chunks keep responses modest.
+    """
+    return _fetch_openmeteo_cached(
+        data_dir / "weather_prevrun.csv", "https://previous-runs-api.open-meteo.com/v1/forecast",
+        PREVRUN_VARS, start, end, 75, "wxp",
+    )
+
+
+def select_issue_vintage(wx_prev: pd.DataFrame, horizon_days: int) -> pd.DataFrame:
+    """Assemble an issue-legal plain var__site weather frame from the
+    previous-runs cache for horizon k (the vintage tripwire lives here).
+
+    Seam rule (provisional, availability-based - see HORIZON_AUDIT.md): rows
+    with UTC stamp <= SEAM_UTC_HOUR of their own delivery day use lead k
+    (implied init <= ~16:00 UTC on issue day I = T-k); later rows - including
+    the PT-evening hours whose UTC stamps land on day T+1 - use lead k+1,
+    whose init precedes the issue by a full day. k=7 has no lead-8: those
+    rows ride lead 7 with a documented <=~15h init-freshness waiver.
+    """
+    k = int(horizon_days)
+    if k < 1:
+        raise AssertionError(f"vintage guard: horizon_days={k} must be >= 1")
+    if k > 7:
+        raise AssertionError(f"vintage guard: no previous-runs lead beyond 7 (k={k})")
+    lead_hi = min(k + 1, 7)
+    sites = [n for n, *_ in _all_sites()]
+    for lead in {k, lead_hi}:
+        missing = [f"{v}_previous_day{lead}__{n}" for v in HOURLY_VARS for n in sites
+                   if f"{v}_previous_day{lead}__{n}" not in wx_prev.columns]
+        if missing:
+            raise AssertionError(f"vintage guard: cache lacks lead-{lead} columns, e.g. {missing[:2]}")
+    if k == 7:
+        print("[vintage] k=7 waiver: evening hours ride lead 7 (~<=15h init-freshness optimism)")
+
+    idx = wx_prev.index
+    pt_date = pd.Index(idx.tz_convert(LA_TZ).date)
+    use_k = (pd.Index(idx.date) == pt_date) & (idx.hour <= SEAM_UTC_HOUR)
+    out = {}
+    for n in sites:  # site-major, matching _openmeteo_request's cache layout
+        for v in HOURLY_VARS:
+            a = wx_prev[f"{v}_previous_day{k}__{n}"].to_numpy()
+            b = wx_prev[f"{v}_previous_day{lead_hi}__{n}"].to_numpy()
+            out[f"{v}__{n}"] = np.where(use_k, a, b)
+    return pd.DataFrame(out, index=idx)
 
 
 def fetch_weather_forecast(forecast_days: int = 7, past_days: int = 2) -> pd.DataFrame:
@@ -517,6 +613,20 @@ def build_issue_lag_features(
     return F
 
 
+def build_far_dataset(far_wx_by_k: dict[int, pd.DataFrame], lmp: pd.DataFrame) -> pd.DataFrame:
+    """Horizon-sampled far training set: per horizon k, that horizon's weather
+    frame joined with issue-relative price features. Shared by cmd_train and
+    selftest so the lead plumbing is exercised offline."""
+    frames = []
+    for k, wxk in sorted(far_wx_by_k.items()):
+        Xk = build_features(wxk)
+        frames.append(
+            Xk.join(build_issue_lag_features(lmp, Xk.index, horizon_days=k))
+            .join(lmp["lmp"], how="inner")
+        )
+    return pd.concat(frames).sort_index()
+
+
 def build_iso_features(load_fc: pd.Series, solar_fc: pd.Series, wind_fc: pd.Series,
                        index: pd.DatetimeIndex) -> pd.DataFrame:
     """CAISO day-ahead quantities aligned to the target hour (they are forecasts
@@ -572,7 +682,7 @@ def _make_model(quantile: float):
 def train_models(
     dataset: pd.DataFrame,
     val_days: int = 90,
-    calib_days: int = 45,
+    calib_days: int = 90,
     features: list[str] | None = None,
     label: str = "near",
 ) -> tuple[dict, dict]:
@@ -875,6 +985,21 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
 
     print(f"[predict] fetching weather forecast ({forecast_days} days ahead, 2 days back)")
     wx = fetch_weather_forecast(forecast_days=forecast_days, past_days=2)
+    # Persist the live frame: these snapshots are the ground truth for
+    # validating the training seam (which run does the API serve at this
+    # hour, and were seam-boundary hours truly available at issue?).
+    snap_dir = data_dir / "wx_snapshots"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    snap_path = snap_dir / f"wx_{pd.Timestamp.now(tz='UTC'):%Y%m%dT%H%M}Z_{target}.csv"
+    _save_cache(wx, snap_path)
+    print(f"[predict] weather snapshot -> {snap_path}")
+
+    # Declared-vintage check: a bundle trained on seam frames must be served
+    # by the live forecast API (always vintage-legal); an era5-trained bundle
+    # gets a loud warning - it was certified on hindsight inputs.
+    if any(b is not None and b.get("weather_source") != "fcst" for b in (near, far)):
+        print("[predict] WARNING: bundle trained on ERA5 hindsight weather; "
+              "live skill will be below its validation metrics")
 
     # Try the full-featured near bundle for D+1/D+2; otherwise (or if any
     # near-only feature is unpublished for the target) fall back to the
@@ -1089,15 +1214,36 @@ def selftest() -> None:
     assert metrics["mae_p50"] < 10.0, f"selftest MAE too high: {metrics['mae_p50']:.2f}"
     assert 0.55 <= metrics["band_coverage_p10_p90"] <= 0.99, "selftest band coverage off"
 
-    # Far-horizon bundle machinery must also run end to end: horizon-sampled
-    # issue-relative features, one frame per horizon.
-    Xw_far = build_features(wx)
-    far_frames = []
-    for k in FAR_TRAIN_HORIZONS:
-        dk = Xw_far.join(build_issue_lag_features(lmp_frame, idx, horizon_days=k))
-        dk["lmp"] = y
-        far_frames.append(dk)
-    dataset_far = pd.concat(far_frames).sort_index()
+    # Far-horizon bundle machinery must run end to end: horizon-sampled
+    # issue-relative price features joined with per-horizon seam weather.
+    # Synthetic previous-runs cache: lead-N values = truth + noise growing in N.
+    prev_cols = {}
+    for c in wx.columns:
+        v, site = c.split("__")
+        for lead in range(1, 8):
+            prev_cols[f"{v}_previous_day{lead}__{site}"] = (
+                wx[c].to_numpy() + rng.normal(0, 0.3 * lead, n)
+            )
+    wx_prev = pd.DataFrame(prev_cols, index=idx)
+
+    # Vintage tripwire: illegal horizons and missing leads must raise.
+    for bad_k in (0, 8):
+        try:
+            select_issue_vintage(wx_prev, bad_k)
+            raise SystemExit(f"selftest FAIL: vintage guard passed k={bad_k}")
+        except AssertionError:
+            pass
+    try:
+        select_issue_vintage(wx_prev.drop(columns=[f"temperature_2m_previous_day3__{LOAD_CITIES[0][0]}"]),
+                             3)
+        raise SystemExit("selftest FAIL: vintage guard passed missing lead column")
+    except AssertionError:
+        pass
+    seam3 = select_issue_vintage(wx_prev, 3)
+    assert list(seam3.columns) == list(wx.columns), "seam frame schema mismatch"
+
+    far_wx_by_k = {k: select_issue_vintage(wx_prev, k) for k in FAR_TRAIN_HORIZONS}
+    dataset_far = build_far_dataset(far_wx_by_k, lmp_frame)
     _, metrics_far = train_models(dataset_far, val_days=45, features=FAR_FEATURES, label="far")
     assert metrics_far["mae_p50"] < 12.0, f"selftest far MAE too high: {metrics_far['mae_p50']:.2f}"
 
@@ -1149,15 +1295,42 @@ def cmd_fetch(args) -> None:
     fetch_load_forecast(start, lmp_end, data_dir)
     fetch_ren_forecast(start, lmp_end, data_dir)
     fetch_weather_history(start, wx_end, data_dir)
+    # Forecast-vintage caches: each source has its own realtime lag.
+    fetch_weather_histfcst(start, min(lmp_end, today - timedelta(days=HISTFCST_LAG_DAYS)), data_dir)
+    fetch_weather_prevrun(max(start, PREVRUN_START), lmp_end, data_dir)
     print("[fetch] done")
+
+
+def _load_training_weather(data_dir: Path, source: str):
+    """Returns (near_wx, far_wx_by_k). Forecast-vintage default: the near frame
+    is the lead-1/2 seam over the prevrun era plus the (recency-weightless but
+    schema-complete) histfcst splice for 2023 rows; far frames are per-horizon
+    seams. era5 preserves the legacy hindsight path for all horizons."""
+    if source == "era5":
+        wx = _load_cache(data_dir / "weather_history.csv")
+        if wx is None:
+            raise SystemExit("Missing weather_history.csv. Run `fetch` first.")
+        return wx, {k: wx for k in FAR_TRAIN_HORIZONS}
+    wxp = _load_cache(data_dir / "weather_prevrun.csv")
+    wxh = _load_cache(data_dir / "weather_histfcst.csv")
+    if wxp is None or wxh is None:
+        raise SystemExit("Missing forecast-vintage weather caches "
+                         "(weather_prevrun.csv / weather_histfcst.csv). Run `fetch` first.")
+    seam1 = select_issue_vintage(wxp, 1)
+    splice = wxh[wxh.index < seam1.index.min()]
+    near_wx = pd.concat([splice, seam1]).sort_index()
+    far_by_k = {k: select_issue_vintage(wxp, k) for k in FAR_TRAIN_HORIZONS}
+    return near_wx, far_by_k
 
 
 def cmd_train(args) -> None:
     data_dir, model_dir = Path(args.data_dir), Path(args.model_dir)
     lmp = _load_cache(data_dir / f"lmp_{args.node}.csv")
-    wx = _load_cache(data_dir / "weather_history.csv")
-    if lmp is None or wx is None:
+    if lmp is None:
         raise SystemExit("Missing cached data. Run `fetch` first.")
+    wx, far_wx_by_k = _load_training_weather(data_dir, args.weather_source)
+    print(f"[train] weather source: {args.weather_source} "
+          f"({len(wx):,} near rows, far horizons {list(FAR_TRAIN_HORIZONS)})")
 
     # Secular-vs-seasonal diagnostic: same season, one year apart.
     s = lmp["lmp"]
@@ -1192,25 +1365,24 @@ def cmd_train(args) -> None:
 
     # Far-horizon bundle: weather + calendar + issue-relative price features.
     # Each historical day is sampled at every horizon in FAR_TRAIN_HORIZONS
-    # with the correctly shifted features, so one model learns how the
-    # issue-to-target gap degrades the price anchor.
-    Xw = build_features(wx)
-    frames = []
-    for k in FAR_TRAIN_HORIZONS:
-        frames.append(
-            Xw.join(build_issue_lag_features(lmp, Xw.index, horizon_days=k))
-            .join(lmp["lmp"], how="inner")
-        )
-    dataset_far = pd.concat(frames).sort_index()
+    # with the correctly shifted price features AND (in fcst mode) the seam
+    # weather vintage for that horizon, so one model learns how the
+    # issue-to-target gap degrades both anchors.
+    dataset_far = build_far_dataset(far_wx_by_k, lmp)
     models_far, metrics_far = train_models(
         dataset_far, val_days=args.val_days, features=FAR_FEATURES, label="far"
     )
 
     model_dir.mkdir(parents=True, exist_ok=True)
-    common = {"node": args.node, "trained_at": str(pd.Timestamp.now(tz="UTC"))}
-    for suffix, mdls, feats, mets in (
-        ("", models, near_features, metrics),
-        ("_far", models_far, FAR_FEATURES, metrics_far),
+    common = {
+        "node": args.node,
+        "trained_at": str(pd.Timestamp.now(tz="UTC")),
+        "weather_source": args.weather_source,
+    }
+    era5 = args.weather_source == "era5"
+    for suffix, mdls, feats, mets, lead in (
+        ("", models, near_features, metrics, "era5" if era5 else "issue_seam_k1"),
+        ("_far", models_far, FAR_FEATURES, metrics_far, "era5" if era5 else "issue_seam_k"),
     ):
         bundle = {
             **common,
@@ -1219,6 +1391,7 @@ def cmd_train(args) -> None:
             "metrics": mets,
             "conformal_widen": mets["conformal_widen"],
             "train_end": str(pd.Timestamp(mets["train_cutoff"]).date()),
+            "weather_lead": lead,
         }
         path = model_dir / f"dam_{args.node}{suffix}.joblib"
         joblib.dump(bundle, path)
@@ -1302,24 +1475,33 @@ def cmd_evaluate(args) -> None:
 def cmd_backtest(args) -> None:
     """Horizon-stratified backtest: simulate issuing at k=1..7 for each of the
     last N delivery days with issue-time feature masking and the same bundle
-    selection predict uses. Weather comes from the ERA5 archive (hindsight),
-    so far-horizon rows are upper bounds on weather quality but honest on
-    price availability."""
+    selection predict uses. Weather follows --weather-source: seam-vintage
+    forecast weather per horizon (default, honest) or ERA5 hindsight."""
     data_dir, model_dir = Path(args.data_dir), Path(args.model_dir)
     near = joblib.load(model_dir / f"dam_{args.node}.joblib")
     far = joblib.load(model_dir / f"dam_{args.node}_far.joblib")
     lmp = _load_cache(data_dir / f"lmp_{args.node}.csv")
-    wx = _load_cache(data_dir / "weather_history.csv")
     gas = _load_cache(data_dir / "gas_socal_citygate.csv")
     ghg = _load_cache(data_dir / "ghg_allowance.csv")
     load_fc = _load_cache(data_dir / "load_fc_2da.csv")
     ren_fc = _load_cache(data_dir / "ren_fc_dam_SP15.csv")
-    if any(x is None for x in (lmp, wx, gas, ghg, load_fc, ren_fc)):
+    if any(x is None for x in (lmp, gas, ghg, load_fc, ren_fc)):
         raise SystemExit("Missing caches. Run `fetch` first.")
+    fcst_mode = args.weather_source == "fcst"
+    if fcst_mode:
+        wxp = _load_cache(data_dir / "weather_prevrun.csv")
+        if wxp is None:
+            raise SystemExit("Missing weather_prevrun.csv. Run `fetch` first.")
+        wx_for_k = {k: select_issue_vintage(wxp, k) for k in range(1, 8)}
+    else:
+        wx = _load_cache(data_dir / "weather_history.csv")
+        if wx is None:
+            raise SystemExit("Missing weather_history.csv. Run `fetch` first.")
+        wx_for_k = {k: wx for k in range(1, 8)}
 
     # Near-feature frame exactly as trained; its price-derived features are
     # >= 24h-shifted, i.e. issue-legal at k=1 by construction.
-    X = build_features(wx)
+    X = build_features(wx_for_k[1])
     X = X.join(build_lag_features(lmp, X.index))
     X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
     X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"], ren_fc["wind_fc"], X.index))
@@ -1337,8 +1519,12 @@ def cmd_backtest(args) -> None:
                  for k in range(1, 8)}
 
     print(f"[backtest] {len(days)} delivery days {days[0]} -> {days[-1]}, horizons k=1..7")
-    print(f"[backtest] NOTE: weather features are ERA5 hindsight; far-horizon rows are "
-          f"upper bounds on weather quality but honest on price availability")
+    if fcst_mode:
+        print("[backtest] weather: seam-vintage forecast weather per horizon "
+              "(issue-available model runs; honest on weather AND price availability)")
+    else:
+        print("[backtest] NOTE: weather features are ERA5 hindsight; far-horizon rows are "
+              "upper bounds on weather quality but honest on price availability")
     print(f"[backtest] NOTE: k=2 scores as far-bundle under the morning-of-issue "
           f"convention (its near-only sources publish the evening before at best)")
     print(f"[backtest] far-bundle pooled validation: "
@@ -1360,7 +1546,8 @@ def cmd_backtest(args) -> None:
             bundle = near
         else:
             Fk = build_issue_lag_features(lmp, window.index, horizon_days=k)
-            rows = window[WEATHER_FEATURES + CALENDAR_FEATURES + ["lmp"]].join(Fk)
+            Xk = build_features(wx_for_k[k]).reindex(window.index)
+            rows = Xk[WEATHER_FEATURES + CALENDAR_FEATURES].assign(lmp=window["lmp"]).join(Fk)
             rows = rows.dropna(subset=far["features"] + ["lmp"])
             bundle = far
 
@@ -1406,10 +1593,12 @@ def cmd_backtest(args) -> None:
 
     print("\n[backtest] masking spot-checks passed at every horizon (10 days x 7 horizons)")
     k1 = results[1]["oos"]["mae"]
+    base = float(near["metrics"]["mae_p50"])  # re-baselined: the bundle's own validation MAE
     maes = [results[k]["oos"]["mae"] for k in range(1, 8)]
     mono = all(maes[i + 1] >= maes[i] - 0.15 for i in range(len(maes) - 1))
     gates = [
-        (f"k=1 OOS MAE {k1:.2f} within 0.15 of 4.19", abs(k1 - 4.19) <= 0.15),
+        (f"k=1 OOS MAE {k1:.2f} within 0.15 of bundle validation {base:.2f}",
+         abs(k1 - base) <= 0.15),
         ("degradation roughly monotone in k (0.15 tolerance)", mono),
     ]
     for name, ok in gates:
@@ -1538,6 +1727,8 @@ def main() -> None:
     p.add_argument("--data-dir", default="data")
     p.add_argument("--model-dir", default="models")
     p.add_argument("--out-dir", default="forecasts")
+    p.add_argument("--weather-source", choices=("fcst", "era5"), default="fcst",
+                   help="training/backtest weather vintage: forecast (default) or ERA5 hindsight")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     f = sub.add_parser("fetch", help="download historical LMPs and weather")

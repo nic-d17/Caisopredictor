@@ -73,3 +73,36 @@ The issue-relative redesign eliminates the entire class: `build_issue_lag_featur
 does all arithmetic in PT calendar days (same-PT-hour lookup keyed by
 (delivery day, hour), regime windows over daily aggregates), so no UTC-hour
 shift can straddle a DST transition.
+
+## Weather-vintage convention (Stage B) — the seam rule
+
+Training/backtest weather comes from the Open-Meteo Previous Runs archive,
+where `{var}_previous_dayN` at valid time t is the value predicted by the
+model run initialized ~24·N hours before t (rounded down to the model-update
+grid). For a target day T issued at horizon k (issue day I = T−k, issue moment
+~09:00 PT ≈ 16:00 UTC):
+
+- rows with UTC stamp ≤ **16:00 UTC** of delivery day T use **lead k**
+  (implied init ≤ 16:00 UTC on I);
+- later rows — including the PT-evening hours whose UTC stamps fall on day
+  T+1 — use **lead k+1**, whose init precedes the issue by a full day;
+- k=7 has no lead-8: those rows ride lead 7 with a ≤ ~15 h init-freshness
+  waiver, printed at assembly time.
+
+**Documented latency assumption (provisional seam).** Legality above is
+init-based, but *availability* is what matters: model runs publish roughly
+3–5 h after initialization, so an init just inside the 16:00 UTC boundary
+(e.g. a 12z run, published ~16:20+) was not necessarily servable at issue.
+The 16:00 UTC seam is therefore optimistic near the boundary. Validation
+plan: every live `predict` persists its fetched frame to `data/wx_snapshots/`;
+once a few days accumulate, compare seam-frame reconstructions against the
+snapshots to determine (a) which run the live API actually serves at a
+~09:00 PT fetch (19–42 h leads if the 12z is up; 25–48 h if it is the 06z)
+and (b) whether seam-boundary hours were truly available at issue. If either
+disagrees, shift `SEAM_UTC_HOUR` earlier, retrain, and record the adjustment
+here.
+
+The vintage tripwire lives in `select_issue_vintage` (raises on horizon < 1,
+horizon > 7, or missing lead columns); runtime frames carry no init
+timestamps, so bundles declare `weather_source`/`weather_lead` and predict
+warns when serving an ERA5-certified bundle.
