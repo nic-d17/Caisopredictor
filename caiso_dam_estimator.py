@@ -1292,6 +1292,123 @@ def cmd_evaluate(args) -> None:
     print(f"[evaluate] scorecard updated -> {sc_path} ({len(rows)} rows)")
 
 
+def cmd_backtest(args) -> None:
+    """Horizon-stratified backtest: simulate issuing at k=1..7 for each of the
+    last N delivery days with issue-time feature masking and the same bundle
+    selection predict uses. Weather comes from the ERA5 archive (hindsight),
+    so far-horizon rows are upper bounds on weather quality but honest on
+    price availability."""
+    data_dir, model_dir = Path(args.data_dir), Path(args.model_dir)
+    near = joblib.load(model_dir / f"dam_{args.node}.joblib")
+    far = joblib.load(model_dir / f"dam_{args.node}_far.joblib")
+    lmp = _load_cache(data_dir / f"lmp_{args.node}.csv")
+    wx = _load_cache(data_dir / "weather_history.csv")
+    gas = _load_cache(data_dir / "gas_socal_citygate.csv")
+    ghg = _load_cache(data_dir / "ghg_allowance.csv")
+    load_fc = _load_cache(data_dir / "load_fc_2da.csv")
+    ren_fc = _load_cache(data_dir / "ren_fc_dam_SP15.csv")
+    if any(x is None for x in (lmp, wx, gas, ghg, load_fc, ren_fc)):
+        raise SystemExit("Missing caches. Run `fetch` first.")
+
+    # Near-feature frame exactly as trained; its price-derived features are
+    # >= 24h-shifted, i.e. issue-legal at k=1 by construction.
+    X = build_features(wx)
+    X = X.join(build_lag_features(lmp, X.index))
+    X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
+    X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"], ren_fc["wind_fc"], X.index))
+    ds = X.join(lmp["lmp"], how="inner").dropna(subset=near["features"] + ["lmp"])
+
+    la_dates = pd.Index(ds.index.tz_convert(LA_TZ).date)
+    days = sorted(set(la_dates))[-args.days:]
+    window = ds[la_dates.isin(days)]
+    # The near P50 trained through (dataset max - val_days); rows after that
+    # cutoff are out-of-sample for both bundles.
+    oos_start = (ds.index.max() - pd.Timedelta(days=90)).date()
+
+    rng = np.random.default_rng(0)
+    spot_days = {k: rng.choice(len(days), size=min(10, len(days)), replace=False)
+                 for k in range(1, 8)}
+
+    print(f"[backtest] {len(days)} delivery days {days[0]} -> {days[-1]}, horizons k=1..7")
+    print(f"[backtest] NOTE: weather features are ERA5 hindsight; far-horizon rows are "
+          f"upper bounds on weather quality but honest on price availability")
+    print(f"[backtest] NOTE: k=2 scores as far-bundle under the morning-of-issue "
+          f"convention (its near-only sources publish the evening before at best)")
+    print(f"[backtest] far-bundle pooled validation: "
+          f"MAE {far['metrics']['mae_p50']:.2f} | RMSE {far['metrics']['rmse_p50']:.2f} | "
+          f"coverage {far['metrics']['band_coverage_p10_p90']:.0%} | "
+          f"bias {far['metrics']['bias_p50']:+.2f} | widen {far['conformal_widen']:+.2f}\n")
+
+    def score(rows: pd.DataFrame, bundle: dict) -> tuple[np.ndarray, pd.DataFrame]:
+        est = estimate_for_frame(bundle, rows)
+        y = rows["lmp"].to_numpy()
+        return y, est
+
+    header = f"{'k':>2} {'bundle':<6} {'rows':>6} {'MAE':>6} {'bias':>7} {'cover':>6}   {'MAE(oos90)':>10} {'bias':>7} {'cover':>6}"
+    print(header)
+    results = {}
+    for k in range(1, 8):
+        if k == 1:
+            rows = window
+            bundle = near
+        else:
+            Fk = build_issue_lag_features(lmp, window.index, horizon_days=k)
+            rows = window[WEATHER_FEATURES + CALENDAR_FEATURES + ["lmp"]].join(Fk)
+            rows = rows.dropna(subset=far["features"] + ["lmp"])
+            bundle = far
+
+        # Horizon-aware guard + masking spot-checks: recompute sampled days'
+        # features from a hard-truncated cache and require exact agreement.
+        for di in spot_days[k]:
+            T = days[di]
+            issue = T - timedelta(days=k)
+            boundary = pd.Timestamp(f"{issue + timedelta(days=1)}", tz=LA_TZ)
+            lmp_trunc = lmp[lmp.index < boundary]
+            assert_day_ahead_safe(T, issue=issue, lmp=lmp_trunc)
+            day_idx = rows.index[pd.Index(rows.index.tz_convert(LA_TZ).date) == T]
+            if not len(day_idx):
+                continue
+            if k == 1:
+                ref = build_lag_features(lmp_trunc, day_idx)
+                cols = [c for c in LAG_FEATURES if c in near["features"]]
+            else:
+                ref = build_issue_lag_features(lmp_trunc, day_idx, horizon_days=k)
+                cols = ISSUE_PRICE_FEATURES
+            got = rows.loc[day_idx, cols]
+            if not np.allclose(got.to_numpy(), ref[cols].to_numpy(), equal_nan=True):
+                raise AssertionError(
+                    f"backtest masking violation at k={k}, target {T}: features from "
+                    f"full history differ from issue-truncated recomputation"
+                )
+
+        y, est = score(rows, bundle)
+        oos = rows.index.tz_convert(LA_TZ).date >= oos_start
+        res = {}
+        for tag, m in (("all", np.ones(len(rows), bool)), ("oos", oos)):
+            yy, ee = y[m], est[m]
+            res[tag] = {
+                "n": int(m.sum()),
+                "mae": float(np.mean(np.abs(yy - ee["p50"]))),
+                "bias": float(np.mean(ee["p50"] - yy)),
+                "cover": float(np.mean((yy >= ee["p10"]) & (yy <= ee["p90"]))),
+            }
+        results[k] = res
+        a, o = res["all"], res["oos"]
+        print(f"{k:>2} {'near' if k == 1 else 'far':<6} {a['n']:>6} {a['mae']:>6.2f} "
+              f"{a['bias']:>+7.2f} {a['cover']:>6.0%}   {o['mae']:>10.2f} {o['bias']:>+7.2f} {o['cover']:>6.0%}")
+
+    print("\n[backtest] masking spot-checks passed at every horizon (10 days x 7 horizons)")
+    k1 = results[1]["oos"]["mae"]
+    maes = [results[k]["oos"]["mae"] for k in range(1, 8)]
+    mono = all(maes[i + 1] >= maes[i] - 0.15 for i in range(len(maes) - 1))
+    gates = [
+        (f"k=1 OOS MAE {k1:.2f} within 0.15 of 4.19", abs(k1 - 4.19) <= 0.15),
+        ("degradation roughly monotone in k (0.15 tolerance)", mono),
+    ]
+    for name, ok in gates:
+        print(f"[gates] {'PASS' if ok else 'FAIL'}: {name}")
+
+
 def cmd_predict(args) -> None:
     model_dir, out_dir = Path(args.model_dir), Path(args.out_dir)
     path = model_dir / f"dam_{args.node}.joblib"
@@ -1332,6 +1449,9 @@ def main() -> None:
     ev = sub.add_parser("evaluate", help="score a saved forecast against DAM actuals")
     ev.add_argument("--date", default=None, help="delivery date YYYY-MM-DD, default tomorrow (LA time)")
 
+    bt = sub.add_parser("backtest", help="horizon-stratified backtest with issue-time masking")
+    bt.add_argument("--days", type=int, default=120, help="delivery days in the window")
+
     sub.add_parser("selftest", help="run pipeline on synthetic data, no network")
 
     args = p.parse_args()
@@ -1343,6 +1463,8 @@ def main() -> None:
         cmd_predict(args)
     elif args.cmd == "evaluate":
         cmd_evaluate(args)
+    elif args.cmd == "backtest":
+        cmd_backtest(args)
     elif args.cmd == "selftest":
         selftest()
 
