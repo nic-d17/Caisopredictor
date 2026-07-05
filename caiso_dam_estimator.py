@@ -103,12 +103,14 @@ WEATHER_FEATURES = [
 ]
 CALENDAR_FEATURES = [
     "hour", "dow", "month", "is_weekend", "is_holiday",
+    "day_before_holiday", "day_after_holiday", "observed_holiday",
     "hour_sin", "hour_cos", "doy_sin", "doy_cos",
 ]
 # Price lag/regime features anchor the model to the current price level so a
 # structural shift (e.g. solar-duck deepening) doesn't leave weather-only
-# predictions stranded in an old regime.
-LAG_FEATURES = ["lag_1d", "lag_7d", "roll7_mean", "neg_share_30d"]
+# predictions stranded in an old regime. vol_7d tracks recent spikiness and
+# cong_share_7d how much of the LMP has been congestion, both lagged 24h.
+LAG_FEATURES = ["lag_1d", "lag_7d", "roll7_mean", "neg_share_30d", "vol_7d", "cong_share_7d"]
 
 # Strictly prior-day fuel and carbon prices (gas sets the marginal thermal
 # cost; the GHG allowance price is the carbon adder on top of it).
@@ -185,19 +187,21 @@ def _oasis_chunk(extra_params: dict, start_d: date, end_d: date) -> pd.DataFrame
     raise RuntimeError(f"OASIS request failed after retries: {last_err}")
 
 
-def _parse_oasis_lmp(raw: pd.DataFrame) -> pd.Series:
-    """Extract the total LMP series (UTC index) from an OASIS PRC_LMP CSV."""
-    df = raw
-    if "LMP_TYPE" in df.columns:
-        df = df[df["LMP_TYPE"] == "LMP"]
-    elif "XML_DATA_ITEM" in df.columns:
-        df = df[df["XML_DATA_ITEM"].astype(str).str.contains("LMP_PRC")]
-    value_col = next((c for c in ("MW", "VALUE", "PRC") if c in df.columns), None)
-    if value_col is None or "INTERVALSTARTTIME_GMT" not in df.columns:
+def _parse_oasis_lmp(raw: pd.DataFrame) -> pd.DataFrame:
+    """Extract total LMP and congestion (MCC) series (UTC index) from a PRC_LMP CSV."""
+    value_col = next((c for c in ("MW", "VALUE", "PRC") if c in raw.columns), None)
+    if value_col is None or "INTERVALSTARTTIME_GMT" not in raw.columns:
         raise RuntimeError(f"Unexpected OASIS CSV columns: {list(raw.columns)}")
-    ts = pd.to_datetime(df["INTERVALSTARTTIME_GMT"], utc=True)
-    s = pd.Series(pd.to_numeric(df[value_col], errors="coerce").values, index=ts, name="lmp")
-    return s[~s.index.duplicated(keep="last")].sort_index()
+    out = {}
+    for lmp_type, item, col in (("LMP", "LMP_PRC", "lmp"), ("MCC", "LMP_CONG_PRC", "mcc")):
+        if "LMP_TYPE" in raw.columns:
+            df = raw[raw["LMP_TYPE"] == lmp_type]
+        else:
+            df = raw[raw["XML_DATA_ITEM"].astype(str).str.contains(item)]
+        ts = pd.to_datetime(df["INTERVALSTARTTIME_GMT"], utc=True)
+        s = pd.Series(pd.to_numeric(df[value_col], errors="coerce").values, index=ts, name=col)
+        out[col] = s[~s.index.duplicated(keep="last")].sort_index()
+    return pd.DataFrame(out)
 
 
 def _fetch_oasis_cached(
@@ -240,9 +244,7 @@ def fetch_dam_lmp(node: str, start: date, end: date, data_dir: Path) -> pd.DataF
     """Download DAM LMPs for [start, end), incrementally extending the local cache."""
     params = {"queryname": "PRC_LMP", "market_run_id": "DAM", "node": node, "version": "12"}
     return _fetch_oasis_cached(
-        data_dir / f"lmp_{node}.csv", params,
-        lambda raw: _parse_oasis_lmp(raw).to_frame("lmp"),
-        start, end, "lmp",
+        data_dir / f"lmp_{node}.csv", params, _parse_oasis_lmp, start, end, "lmp",
     )
 
 
@@ -423,6 +425,13 @@ def build_features(wx: pd.DataFrame) -> pd.DataFrame:
     years = range(la_idx.min().year, la_idx.max().year + 1)
     hols = _holidays.country_holidays("US", subdiv="CA", years=years)
     X["is_holiday"] = la_date.map(lambda d: int(d in hols))
+    # Adjacency: bridge days behave holiday-ish; observed celebrations (e.g.
+    # July 3rd when the 4th is a Saturday) shift load without being the date.
+    X["day_before_holiday"] = la_date.map(lambda d: int((d + timedelta(days=1)) in hols))
+    X["day_after_holiday"] = la_date.map(lambda d: int((d - timedelta(days=1)) in hols))
+    X["observed_holiday"] = la_date.map(
+        lambda d: int("observed" in str(hols.get(d, "")).lower())
+    )
 
     X["hour_sin"] = np.sin(2 * np.pi * X["hour"] / 24.0)
     X["hour_cos"] = np.cos(2 * np.pi * X["hour"] / 24.0)
@@ -432,15 +441,22 @@ def build_features(wx: pd.DataFrame) -> pd.DataFrame:
     return X
 
 
-def build_lag_features(lmp: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
+def build_lag_features(lmp: pd.Series | pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
     """Price lag/regime features on an hourly UTC index, shared by train and predict.
 
     All shifts are absolute-hour moves on the UTC index, so DST never skews them.
     Everything is lagged >= 24 h: for a target date D bid day-ahead, lag_1d uses
     D-1 and lag_7d uses D-7, both published before the DAM bid deadline, and the
     rolling stats end no later than hour t of D-1.
+
+    Accepts the lmp cache frame (lmp + mcc columns) or a bare price Series
+    (cong_share_7d is NaN without the congestion component).
     """
-    s = lmp.sort_index()
+    if isinstance(lmp, pd.DataFrame):
+        s = lmp["lmp"].sort_index()
+        mcc = lmp["mcc"].sort_index() if "mcc" in lmp.columns else None
+    else:
+        s, mcc = lmp.sort_index(), None
     L = pd.DataFrame(index=index)
     L["lag_1d"] = s.shift(freq="24h").reindex(index)
     L["lag_7d"] = s.shift(freq="168h").reindex(index)
@@ -451,6 +467,15 @@ def build_lag_features(lmp: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
     neg = s.lt(0.0).astype(float).mask(s.isna())  # NaN prices stay NaN, not "not negative"
     neg30 = neg.rolling("30D", min_periods=720).mean()
     L["neg_share_30d"] = neg30.shift(freq="24h").reindex(index)
+    L["vol_7d"] = s.rolling("7D", min_periods=168).std().shift(freq="24h").reindex(index)
+    if mcc is not None:
+        # Ratio of rolling means (not mean of ratios): per-hour |MCC|/|LMP|
+        # explodes when the LMP crosses zero.
+        num = mcc.abs().rolling("7D", min_periods=168).mean()
+        den = s.abs().rolling("7D", min_periods=168).mean().clip(lower=1.0)
+        L["cong_share_7d"] = (num / den).shift(freq="24h").reindex(index)
+    else:
+        L["cong_share_7d"] = np.nan
     return L
 
 
@@ -669,6 +694,28 @@ def estimate_for_frame(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def assert_day_ahead_safe(target: date, **sources: pd.DataFrame | pd.Series | None) -> None:
+    """Leakage tripwire for predict time.
+
+    Every price-derived source (LMP/MCC, gas, GHG) handed to the feature
+    builders must contain nothing on or after the target PT day: everything
+    strictly before it was published before the 10:00 PT D-1 bid deadline
+    (DAM prices for D-1 publish on D-2; D-1 fuel indices publish by D-1
+    morning). ISO forecast series are exempt by construction - their vintages
+    (SLD_FCST 2DA, SLD_REN_FCST DAM) publish before the bid.
+    """
+    boundary = pd.Timestamp(f"{target}", tz=LA_TZ)
+    for name, s in sources.items():
+        if s is None or not len(s):
+            continue
+        latest = s.index.max()
+        if latest >= boundary:
+            raise AssertionError(
+                f"leakage guard: source '{name}' contains data at {latest} "
+                f">= target-day start {boundary}; truncate before building features"
+            )
+
+
 def _refresh_source(label: str, cache_name: str, fetcher, node_args, start, end, data_dir):
     """Incremental refresh with stale-cache fallback; requires an existing cache."""
     if _load_cache(data_dir / f"{cache_name}.csv") is None:
@@ -698,6 +745,12 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
     print("[predict] refreshing DAM LMP cache for price-lag features")
     lmp = _refresh_source("lag", f"lmp_{node}", fetch_dam_lmp, (node,),
                           refresh_start, refresh_end, data_dir)
+    # Bid-time truncation: the cache may hold target-day prices (published
+    # 13:00 PT on D-1, after the 10:00 bid) - drop them before building
+    # features, then let the tripwire prove it.
+    bid_boundary = pd.Timestamp(f"{target}", tz=LA_TZ)
+    lmp = lmp[lmp.index < bid_boundary]
+    assert_day_ahead_safe(target, lmp=lmp)
 
     print(f"[predict] fetching weather forecast ({forecast_days} days ahead, 2 days back)")
     wx = fetch_weather_forecast(forecast_days=forecast_days, past_days=2)
@@ -713,6 +766,9 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
                                   refresh_start, refresh_end, data_dir)
             ghg = _refresh_source("fuel", "ghg_allowance", fetch_ghg_prices, (),
                                   refresh_start, refresh_end, data_dir)
+            gas = gas[gas.index < bid_boundary]
+            ghg = ghg[ghg.index < bid_boundary]
+            assert_day_ahead_safe(target, gas=gas, ghg=ghg)
         if any(f in near["features"] for f in ISO_FEATURES):
             iso_end = target + timedelta(days=2)  # forecasts extend past today
             load_fc = _refresh_source("ISO", "load_fc_2da", fetch_load_forecast, (),
@@ -722,7 +778,7 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
 
         X = build_features(wx)
         if any(f in near["features"] for f in LAG_FEATURES):
-            X = X.join(build_lag_features(lmp["lmp"], X.index))
+            X = X.join(build_lag_features(lmp, X.index))
         if gas is not None:
             X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
         if load_fc is not None:
@@ -879,9 +935,21 @@ def selftest() -> None:
         + np.where(rng.random(n) < 0.01, rng.exponential(40, n), 0.0)
     )
     y = pd.Series(y, index=idx, name="lmp")
-    X = X.join(build_lag_features(y, idx))
+    # Synthetic congestion component: episodic, mostly small and negative.
+    mcc = pd.Series(np.where(rng.random(n) < 0.3, rng.normal(-3, 4, n), 0.0), index=idx)
+    lmp_frame = pd.DataFrame({"lmp": y, "mcc": mcc})
+    X = X.join(build_lag_features(lmp_frame, idx))
     dataset = X.copy()
     dataset["lmp"] = y
+
+    # Leakage tripwire must fire on data crossing the target-day boundary.
+    probe_day = idx[-24].tz_convert(LA_TZ).date()
+    try:
+        assert_day_ahead_safe(probe_day, lmp=lmp_frame)
+        raise SystemExit("selftest FAIL: leakage guard did not fire")
+    except AssertionError:
+        pass
+    assert_day_ahead_safe(probe_day, lmp=lmp_frame[lmp_frame.index < pd.Timestamp(f"{probe_day}", tz=LA_TZ)])
 
     models, metrics = train_models(dataset, val_days=45)
     assert metrics["mae_p50"] < 10.0, f"selftest MAE too high: {metrics['mae_p50']:.2f}"
@@ -920,6 +988,12 @@ def cmd_fetch(args) -> None:
     lmp_end = date.fromisoformat(args.end) if args.end else today
     wx_end = min(lmp_end, today - timedelta(days=ARCHIVE_LAG_DAYS))
 
+    lmp_cache = data_dir / f"lmp_{args.node}.csv"
+    old = _load_cache(lmp_cache)
+    if old is not None and "mcc" not in old.columns:
+        print("[fetch] LMP cache predates the congestion (MCC) column; rebuilding full history")
+        lmp_cache.rename(lmp_cache.with_suffix(".csv.pre-mcc.bak"))
+
     fetch_dam_lmp(args.node, start, lmp_end, data_dir)
     fetch_gas_prices(start, lmp_end, data_dir)
     fetch_ghg_prices(start, lmp_end, data_dir)
@@ -955,7 +1029,7 @@ def cmd_train(args) -> None:
         raise SystemExit("Missing gas/GHG/ISO-forecast caches. Run `fetch` first.")
 
     X = build_features(wx)
-    X = X.join(build_lag_features(lmp["lmp"], X.index))
+    X = X.join(build_lag_features(lmp, X.index))
     X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
     X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"], ren_fc["wind_fc"], X.index))
     dataset = X.join(lmp["lmp"], how="inner")
