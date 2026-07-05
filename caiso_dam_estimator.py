@@ -84,6 +84,13 @@ HOURLY_VARS = [
     "cloud_cover",
 ]
 
+# Fuel regions whose Gas Price Index maps to the SoCal Citygate hub with
+# Balancing Authority = CISO, per CAISO's fuelregion_electricregiondefinitions.xlsx
+# (sheet "Fuel Region"). Non-GHG variants (Cap & Trade Credit = N): the carbon
+# cost is carried separately by the GHG allowance feature, so the GHG-inclusive
+# regions would double-count it. SP15 spans SCE + SDG&E territory.
+GAS_FUEL_REGIONS = ["FRSCE1", "FRSDG1"]
+
 OASIS_URL = "https://oasis.caiso.com/oasisapi/SingleZip"
 OASIS_CHUNK_DAYS = 25          # PRC_LMP requests are capped at 31 days
 OASIS_SLEEP_SECONDS = 5        # OASIS asks for at most one request every 5 s
@@ -103,7 +110,11 @@ CALENDAR_FEATURES = [
 # predictions stranded in an old regime.
 LAG_FEATURES = ["lag_1d", "lag_7d", "roll7_mean", "neg_share_30d"]
 
-FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES
+# Strictly prior-day fuel and carbon prices (gas sets the marginal thermal
+# cost; the GHG allowance price is the carbon adder on top of it).
+FUEL_FEATURES = ["gas_lag1", "ghg_lag1"]
+
+FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES + FUEL_FEATURES
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "caiso-dam-estimator/0.1"})
@@ -130,16 +141,13 @@ def _load_cache(path: Path) -> pd.DataFrame | None:
 # CAISO OASIS: historical DAM LMPs
 # ---------------------------------------------------------------------------
 
-def _oasis_lmp_chunk(node: str, start_d: date, end_d: date) -> pd.DataFrame:
-    """One OASIS PRC_LMP request, [start_d, end_d) in UTC. Returns the raw CSV."""
+def _oasis_chunk(extra_params: dict, start_d: date, end_d: date) -> pd.DataFrame:
+    """One OASIS request, [start_d, end_d) in UTC. Returns the raw CSV frame."""
     params = {
-        "queryname": "PRC_LMP",
-        "market_run_id": "DAM",
-        "node": node,
         "startdatetime": f"{start_d:%Y%m%d}T00:00-0000",
         "enddatetime": f"{end_d:%Y%m%d}T00:00-0000",
-        "version": "12",
         "resultformat": "6",
+        **extra_params,
     }
     last_err: Exception | None = None
     for attempt in range(4):
@@ -176,9 +184,11 @@ def _parse_oasis_lmp(raw: pd.DataFrame) -> pd.Series:
     return s[~s.index.duplicated(keep="last")].sort_index()
 
 
-def fetch_dam_lmp(node: str, start: date, end: date, data_dir: Path) -> pd.DataFrame:
-    """Download DAM LMPs for [start, end), incrementally extending the local cache."""
-    cache = data_dir / f"lmp_{node}.csv"
+def _fetch_oasis_cached(
+    cache: Path, extra_params: dict, parse, start: date, end: date, label: str
+) -> pd.DataFrame:
+    """Chunked/throttled OASIS download for [start, end), incrementally extending
+    the local cache. `parse` maps a raw OASIS CSV frame to a UTC-indexed frame."""
     existing = _load_cache(cache)
     fetch_from = start
     if existing is not None and len(existing):
@@ -187,28 +197,64 @@ def fetch_dam_lmp(node: str, start: date, end: date, data_dir: Path) -> pd.DataF
         # fetches (which only ever extend forward) could never repair.
         fetch_from = (existing.index.max() + pd.Timedelta(hours=1)).date()
     if fetch_from >= end:
-        print(f"[lmp] cache already covers through {existing.index.max():%Y-%m-%d %H:%M} UTC")
+        print(f"[{label}] cache already covers through {existing.index.max():%Y-%m-%d %H:%M} UTC")
         return existing
 
-    chunks = [] if existing is None else [existing["lmp"]]
+    chunks = [] if existing is None else [existing]
     d = fetch_from
     n_req = int(np.ceil((end - fetch_from).days / OASIS_CHUNK_DAYS))
     i = 0
     while d < end:
         d2 = min(d + timedelta(days=OASIS_CHUNK_DAYS), end)
         i += 1
-        print(f"[lmp] OASIS {node} {d} -> {d2}  ({i}/{n_req})")
-        chunks.append(_parse_oasis_lmp(_oasis_lmp_chunk(node, d, d2)))
+        print(f"[{label}] OASIS {d} -> {d2}  ({i}/{n_req})")
+        chunks.append(parse(_oasis_chunk(extra_params, d, d2)))
         d = d2
         if d < end:
             time.sleep(OASIS_SLEEP_SECONDS)
 
-    lmp = pd.concat(chunks).sort_index()
-    lmp = lmp[~lmp.index.duplicated(keep="last")]
-    out = lmp.to_frame("lmp")
+    out = pd.concat(chunks).sort_index()
+    out = out[~out.index.duplicated(keep="last")]
     _save_cache(out, cache)
-    print(f"[lmp] cached {len(out):,} hourly rows -> {cache}")
+    print(f"[{label}] cached {len(out):,} rows -> {cache}")
     return out
+
+
+def fetch_dam_lmp(node: str, start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    """Download DAM LMPs for [start, end), incrementally extending the local cache."""
+    params = {"queryname": "PRC_LMP", "market_run_id": "DAM", "node": node, "version": "12"}
+    return _fetch_oasis_cached(
+        data_dir / f"lmp_{node}.csv", params,
+        lambda raw: _parse_oasis_lmp(raw).to_frame("lmp"),
+        start, end, "lmp",
+    )
+
+
+def _parse_gas(raw: pd.DataFrame) -> pd.DataFrame:
+    df = raw[raw["FUEL_REGION_ID"].isin(GAS_FUEL_REGIONS)]
+    ts = pd.to_datetime(df["INTERVALSTARTTIME_GMT"], utc=True)
+    s = pd.Series(pd.to_numeric(df["PRC"], errors="coerce").values, index=ts)
+    s = s.groupby(level=0).mean()  # average the two SoCal Citygate regions
+    return s.sort_index().to_frame("gas")
+
+
+def _parse_ghg(raw: pd.DataFrame) -> pd.DataFrame:
+    ts = pd.to_datetime(raw["INTERVALSTARTTIME_GMT"], utc=True)
+    s = pd.Series(pd.to_numeric(raw["GHG_PRC_IDX"], errors="coerce").values, index=ts, name="ghg")
+    return s[~s.index.duplicated(keep="last")].sort_index().to_frame("ghg")
+
+
+def fetch_gas_prices(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    params = {"queryname": "PRC_FUEL", "version": "1",
+              "fuel_region_id": ",".join(GAS_FUEL_REGIONS)}
+    return _fetch_oasis_cached(data_dir / "gas_socal_citygate.csv", params,
+                               _parse_gas, start, end, "gas")
+
+
+def fetch_ghg_prices(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    params = {"queryname": "PRC_GHG_ALLOWANCE", "version": "1"}
+    return _fetch_oasis_cached(data_dir / "ghg_allowance.csv", params,
+                               _parse_ghg, start, end, "ghg")
 
 
 # ---------------------------------------------------------------------------
@@ -359,6 +405,27 @@ def build_lag_features(lmp: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
     neg30 = neg.rolling("30D", min_periods=720).mean()
     L["neg_share_30d"] = neg30.shift(freq="24h").reindex(index)
     return L
+
+
+def build_fuel_features(gas: pd.Series, ghg: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """gas_lag1 / ghg_lag1: strictly the prior LA-day's daily value.
+
+    The value for LA day X lands on rows of day X+1, so target-day rows only
+    ever read prices already published before the day-ahead bid.
+    """
+    F = pd.DataFrame(index=index)
+    la_date = pd.Series(index.tz_convert(LA_TZ).date, index=index)
+    for name, s in (("gas", gas), ("ghg", ghg)):
+        if s is None or not len(s):
+            F[f"{name}_lag1"] = np.nan
+            continue
+        daily = s.groupby(pd.Index(s.index.tz_convert(LA_TZ).date)).mean()
+        full = pd.Series(daily.values, index=pd.DatetimeIndex(pd.to_datetime(daily.index)))
+        # GHG allowance updates sparsely; gas can skip days -> forward-fill.
+        full = full.reindex(pd.date_range(full.index.min(), full.index.max(), freq="D")).ffill()
+        lag = full.shift(1, freq="D")  # day X's value becomes usable on day X+1
+        F[f"{name}_lag1"] = la_date.map(pd.Series(lag.values, index=lag.index.date))
+    return F
 
 
 # ---------------------------------------------------------------------------
@@ -528,6 +595,7 @@ def predict_date(bundle: dict, target: date, out_dir: Path, data_dir: Path) -> p
     # Old weather-only bundles skip all of this.
     node = bundle["node"]
     lag_cols = [f for f in LAG_FEATURES if f in bundle["features"]]
+    fuel_cols = [f for f in FUEL_FEATURES if f in bundle["features"]]
     lmp = None
     if lag_cols:
         if _load_cache(data_dir / f"lmp_{node}.csv") is None:
@@ -545,11 +613,27 @@ def predict_date(bundle: dict, target: date, out_dir: Path, data_dir: Path) -> p
             print(f"[predict] WARNING: LMP refresh failed ({e}); falling back to cached prices")
             lmp = _load_cache(data_dir / f"lmp_{node}.csv")
 
+    gas = ghg = None
+    if fuel_cols:
+        for name, fetcher in (("gas_socal_citygate", fetch_gas_prices), ("ghg_allowance", fetch_ghg_prices)):
+            if _load_cache(data_dir / f"{name}.csv") is None:
+                raise SystemExit(f"No {name} cache for fuel features. Run `fetch` first.")
+        refresh_end = min(target, today_la + timedelta(days=1)) + timedelta(days=1)
+        try:
+            gas = fetch_gas_prices(today_la - timedelta(days=14), refresh_end, data_dir)
+            ghg = fetch_ghg_prices(today_la - timedelta(days=14), refresh_end, data_dir)
+        except Exception as e:  # noqa: BLE001 - stale caches may still cover lag1
+            print(f"[predict] WARNING: fuel refresh failed ({e}); falling back to cached prices")
+        gas = gas if gas is not None else _load_cache(data_dir / "gas_socal_citygate.csv")
+        ghg = ghg if ghg is not None else _load_cache(data_dir / "ghg_allowance.csv")
+
     print(f"[predict] fetching weather forecast ({forecast_days} days ahead, 2 days back)")
     wx = fetch_weather_forecast(forecast_days=forecast_days, past_days=2)
     X = build_features(wx)
     if lag_cols:
         X = X.join(build_lag_features(lmp["lmp"], X.index))
+    if fuel_cols:
+        X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
 
     la_dates = np.array(X.index.tz_convert(LA_TZ).date)
     sel = X[la_dates == target]
@@ -563,6 +647,12 @@ def predict_date(bundle: dict, target: date, out_dir: Path, data_dir: Path) -> p
             f"needs D-7, and the rolling stats need the trailing 30 days with no holes. "
             f"Targets beyond tomorrow need D-1 prices that aren't published yet; "
             f"otherwise rebuild history with `fetch`."
+        )
+    if fuel_cols and sel[fuel_cols].isna().to_numpy().any():
+        raise SystemExit(
+            f"Fuel features incomplete for {target}: gas cache ends "
+            f"{gas.index.max():%Y-%m-%d} / GHG ends {ghg.index.max():%Y-%m-%d} UTC, "
+            f"but gas_lag1/ghg_lag1 need the D-1 daily values. Refresh with `fetch`."
         )
 
     est = estimate_for_frame(bundle, sel)
@@ -650,6 +740,15 @@ def selftest() -> None:
     wx = pd.DataFrame(data, index=idx)
 
     X = build_features(wx)
+
+    # Synthetic fuel/carbon: gas as a positive random walk, GHG as a slow drift
+    # published only every few days (exercises the forward-fill).
+    gas = pd.Series(np.abs(4.0 + np.cumsum(rng.normal(0, 0.05, n))), index=idx, name="gas")
+    ghg_daily_idx = idx[:: 24 * 3]
+    ghg = pd.Series(30.0 + 0.01 * np.arange(len(ghg_daily_idx)), index=ghg_daily_idx, name="ghg")
+    fuel = build_fuel_features(gas, ghg, idx)
+    X = X.join(fuel)
+
     evening = ((X["hour"] >= 18) & (X["hour"] <= 21)).astype(float)
     y = (
         32.0
@@ -658,6 +757,7 @@ def selftest() -> None:
         - 0.035 * X["rad_solar"]
         - 8.0 * X["wind_pw"]
         + 12.0 * evening
+        + 2.0 * (X["gas_lag1"] - 4.0)
         + rng.normal(0, 6, n)
         + np.where(rng.random(n) < 0.01, rng.exponential(40, n), 0.0)
     )
@@ -697,6 +797,8 @@ def cmd_fetch(args) -> None:
     wx_end = min(lmp_end, today - timedelta(days=ARCHIVE_LAG_DAYS))
 
     fetch_dam_lmp(args.node, start, lmp_end, data_dir)
+    fetch_gas_prices(start, lmp_end, data_dir)
+    fetch_ghg_prices(start, lmp_end, data_dir)
     fetch_weather_history(start, wx_end, data_dir)
     print("[fetch] done")
 
@@ -719,8 +821,14 @@ def cmd_train(args) -> None:
                 f"negative-hour share {(seg < 0).mean():.1%}, n={len(seg):,}"
             )
 
+    gas = _load_cache(data_dir / "gas_socal_citygate.csv")
+    ghg = _load_cache(data_dir / "ghg_allowance.csv")
+    if gas is None or ghg is None:
+        raise SystemExit("Missing gas/GHG caches. Run `fetch` first.")
+
     X = build_features(wx)
     X = X.join(build_lag_features(lmp["lmp"], X.index))
+    X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
     dataset = X.join(lmp["lmp"], how="inner")
     models, metrics = train_models(dataset, val_days=args.val_days)
 
