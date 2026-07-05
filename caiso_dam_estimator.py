@@ -127,12 +127,15 @@ ISO_FEATURES = ["load_fc", "solar_fc", "wind_fc", "net_load_fc"]
 
 FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES + FUEL_FEATURES + ISO_FEATURES
 
-# Far-horizon feature set (D+3 and beyond): drops everything whose inputs are
-# unpublished at bid time for far targets - lag_1d, the 24h-shifted rolling
-# stats, prior-day fuel, and the near-horizon ISO forecasts. Rolling stats
-# reappear shifted a full 7 days, and lag_7d stays valid for horizons <= 6 days.
-FAR_LAG_FEATURES = ["lag_7d", "roll7_mean_far", "neg_share_30d_far"]
-FAR_FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + FAR_LAG_FEATURES
+# Far-horizon feature set (D+3 and beyond): issue-relative price features.
+# For a target day T issued at horizon k, the last published delivery day is
+# the issue day I = T-k (DAM prices for day X publish ~13:00 PT on X-1), so
+# lag_recent reads the same PT hour on I and the regime windows end at I.
+# horizon_days lets one model serve k = 3..7; training samples each historical
+# day at all five horizons with the correctly shifted features.
+ISSUE_PRICE_FEATURES = ["lag_recent", "roll7_iss", "neg_share_30d_iss"]
+FAR_FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + ISSUE_PRICE_FEATURES + ["horizon_days"]
+FAR_TRAIN_HORIZONS = range(3, 8)
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "caiso-dam-estimator/0.1"})
@@ -479,19 +482,37 @@ def build_lag_features(lmp: pd.Series | pd.DataFrame, index: pd.DatetimeIndex) -
     return L
 
 
-def build_far_lag_features(lmp: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
-    """Far-horizon regime features: like build_lag_features but every rolling
-    stat is shifted a full 7 days, so rows for D+3..D+6 only read prices
-    already published at bid time. lag_7d itself is valid through D+6."""
-    s = lmp.sort_index()
-    L = pd.DataFrame(index=index)
-    L["lag_7d"] = s.shift(freq="168h").reindex(index)
-    roll7 = s.rolling("7D", min_periods=168).mean()
-    L["roll7_mean_far"] = roll7.shift(freq="168h").reindex(index)
-    neg = s.lt(0.0).astype(float).mask(s.isna())
-    neg30 = neg.rolling("30D", min_periods=720).mean()
-    L["neg_share_30d_far"] = neg30.shift(freq="168h").reindex(index)
-    return L
+def build_issue_lag_features(
+    lmp: pd.Series | pd.DataFrame, index: pd.DatetimeIndex, horizon_days: int
+) -> pd.DataFrame:
+    """Issue-relative price features for far horizons.
+
+    For a target row on PT delivery day T, the issue day is I = T - horizon_days
+    and every value reads deliveries <= I only (published by the morning of I):
+    lag_recent is the same PT-hour price on I - the freshest published delivery
+    at issue - and the regime windows cover the 7 / 30 delivery days ending at
+    I. Availability is bounded analytically by the lookup keys (day <= I), so
+    the builder is horizon-safe on full history in training; predict still
+    truncates and asserts as a tripwire.
+    """
+    s = (lmp["lmp"] if isinstance(lmp, pd.DataFrame) else lmp).sort_index()
+    pt = s.index.tz_convert(LA_TZ)
+    pt_date = pd.Index(pt.date)
+    by_day_hour = dict(zip(zip(pt_date, pt.hour), s.to_numpy()))  # last wins on DST dupes
+
+    daily_mean = s.groupby(pt_date).mean()
+    daily_neg = s.lt(0.0).astype(float).mask(s.isna()).groupby(pt_date).mean()
+    roll7 = daily_mean.rolling(7, min_periods=7).mean()
+    neg30 = daily_neg.rolling(30, min_periods=30).mean()
+
+    tgt_pt = index.tz_convert(LA_TZ)
+    issue_day = [d - timedelta(days=horizon_days) for d in tgt_pt.date]
+    F = pd.DataFrame(index=index)
+    F["lag_recent"] = [by_day_hour.get((d, h), np.nan) for d, h in zip(issue_day, tgt_pt.hour)]
+    F["roll7_iss"] = pd.Series(issue_day, index=index).map(roll7)
+    F["neg_share_30d_iss"] = pd.Series(issue_day, index=index).map(neg30)
+    F["horizon_days"] = horizon_days
+    return F
 
 
 def build_iso_features(load_fc: pd.Series, solar_fc: pd.Series, wind_fc: pd.Series,
@@ -617,7 +638,11 @@ def train_models(
         np.mean((y >= np.minimum(p10 - widen, p50)) & (y <= np.maximum(p90 + widen, p50)))
     )
 
-    naive = dataset["lmp"].shift(24 * 7).reindex(va.index).to_numpy()  # same hour last week
+    # Same hour last week, via a time shift on the deduplicated series: the far
+    # dataset repeats each timestamp once per horizon, where a positional shift
+    # would silently misalign.
+    lmp_ser = dataset["lmp"][~dataset.index.duplicated(keep="first")].sort_index()
+    naive = lmp_ser.shift(freq="168h").reindex(va.index).to_numpy()
     mask = ~np.isnan(naive)
 
     # Fit-period P50 reference: what the point forecast would cost if it also
@@ -771,17 +796,25 @@ def estimate_for_frame(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def assert_day_ahead_safe(target: date, **sources: pd.DataFrame | pd.Series | None) -> None:
-    """Leakage tripwire for predict time.
+def assert_day_ahead_safe(
+    target: date, issue: date | None = None, **sources: pd.DataFrame | pd.Series | None
+) -> None:
+    """Horizon-aware leakage tripwire for predict/backtest time.
 
-    Every price-derived source (LMP/MCC, gas, GHG) handed to the feature
-    builders must contain nothing on or after the target PT day: everything
-    strictly before it was published before the 10:00 PT D-1 bid deadline
-    (DAM prices for D-1 publish on D-2; D-1 fuel indices publish by D-1
-    morning). ISO forecast series are exempt by construction - their vintages
-    (SLD_FCST 2DA, SLD_REN_FCST DAM) publish before the bid.
+    Near horizon (issue=None): every price-derived source (LMP/MCC, gas, GHG)
+    must contain nothing on or after the target PT day - everything strictly
+    before it was published before the 10:00 PT D-1 bid (DAM prices for D-1
+    publish on D-2; D-1 fuel indices publish by D-1 morning).
+
+    Far horizon (issue=I): sources may contain nothing after the END of the
+    issue day - deliveries through I are the most recent published at a
+    morning-of-I issue. For k=1 the two boundaries coincide.
+
+    ISO forecast series are exempt by construction - their vintages (SLD_FCST
+    2DA, SLD_REN_FCST DAM) publish before the near-horizon bid.
     """
-    boundary = pd.Timestamp(f"{target}", tz=LA_TZ)
+    boundary_day = target if issue is None else min(issue + timedelta(days=1), target)
+    boundary = pd.Timestamp(f"{boundary_day}", tz=LA_TZ)
     for name, s in sources.items():
         if s is None or not len(s):
             continue
@@ -789,7 +822,8 @@ def assert_day_ahead_safe(target: date, **sources: pd.DataFrame | pd.Series | No
         if latest >= boundary:
             raise AssertionError(
                 f"leakage guard: source '{name}' contains data at {latest} "
-                f">= target-day start {boundary}; truncate before building features"
+                f">= allowed boundary {boundary} (issue={issue}, target={target}); "
+                f"truncate before building features"
             )
 
 
@@ -822,7 +856,7 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
     refresh_end = min(target, today_la + timedelta(days=2)) + timedelta(days=1)
     bid_boundary = pd.Timestamp(f"{target}", tz=LA_TZ)
     needs_lmp = any(
-        b is not None and any(f in b["features"] for f in LAG_FEATURES + FAR_LAG_FEATURES)
+        b is not None and any(f in b["features"] for f in LAG_FEATURES + ISSUE_PRICE_FEATURES)
         for b in (near, far)
     )
     lmp = None
@@ -888,19 +922,29 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
     if chosen is None:
         if far is None:
             raise SystemExit("No far-horizon bundle saved. Run `train` first.")
+        # Issue-relative features: anchor at today (the last published delivery
+        # day), truncate the price series there, and let the tripwire prove it.
+        issue = today_la
+        k = max(days_ahead, 1)
+        lmp_issue = lmp[lmp.index < pd.Timestamp(f"{issue + timedelta(days=1)}", tz=LA_TZ)]
+        assert_day_ahead_safe(target, issue=issue, lmp=lmp_issue)
         Xf = build_features(wx)
-        Xf = Xf.join(build_far_lag_features(lmp["lmp"], Xf.index))
+        Xf = Xf.join(build_issue_lag_features(lmp_issue, Xf.index, horizon_days=k))
         la_dates = np.array(Xf.index.tz_convert(LA_TZ).date)
         sel_far = Xf[la_dates == target]
         if sel_far.empty:
             raise SystemExit(f"No forecast hours found for {target}. Try a nearer date.")
+        if not (min(FAR_TRAIN_HORIZONS) <= k <= max(FAR_TRAIN_HORIZONS)):
+            print(f"[predict] NOTE: horizon k={k} outside trained range "
+                  f"{min(FAR_TRAIN_HORIZONS)}-{max(FAR_TRAIN_HORIZONS)}; "
+                  f"the model extrapolates flat in horizon_days")
         na = sel_far[far["features"]].isna()
         if na.to_numpy().any():
             missing = sorted(na.any(axis=0)[na.any(axis=0)].index.tolist())
             raise SystemExit(
-                f"Far-horizon features incomplete for {target}: {missing}. The far "
-                f"bundle reaches ~6 days out (lag_7d needs D-7 published prices); "
-                f"rebuild history with `fetch` if the cache has holes."
+                f"Far-horizon features incomplete for {target}: {missing}. lag_recent "
+                f"needs the issue day's prices and the regime windows need the trailing "
+                f"30 days; rebuild history with `fetch` if the cache has holes."
             )
         chosen, sel = far, sel_far
 
@@ -1039,12 +1083,27 @@ def selftest() -> None:
     assert metrics["mae_p50"] < 10.0, f"selftest MAE too high: {metrics['mae_p50']:.2f}"
     assert 0.55 <= metrics["band_coverage_p10_p90"] <= 0.99, "selftest band coverage off"
 
-    # Far-horizon bundle machinery must also run end to end.
-    Xf = build_features(wx).join(build_far_lag_features(y, idx))
-    dataset_far = Xf.copy()
-    dataset_far["lmp"] = y
+    # Far-horizon bundle machinery must also run end to end: horizon-sampled
+    # issue-relative features, one frame per horizon.
+    Xw_far = build_features(wx)
+    far_frames = []
+    for k in FAR_TRAIN_HORIZONS:
+        dk = Xw_far.join(build_issue_lag_features(lmp_frame, idx, horizon_days=k))
+        dk["lmp"] = y
+        far_frames.append(dk)
+    dataset_far = pd.concat(far_frames).sort_index()
     _, metrics_far = train_models(dataset_far, val_days=45, features=FAR_FEATURES, label="far")
     assert metrics_far["mae_p50"] < 12.0, f"selftest far MAE too high: {metrics_far['mae_p50']:.2f}"
+
+    # Horizon-aware guard: data through the issue day passes, anything later fires.
+    issue = probe_day - timedelta(days=3)
+    ok_frame = lmp_frame[lmp_frame.index < pd.Timestamp(f"{issue + timedelta(days=1)}", tz=LA_TZ)]
+    assert_day_ahead_safe(probe_day, issue=issue, lmp=ok_frame)
+    try:
+        assert_day_ahead_safe(probe_day, issue=issue, lmp=lmp_frame)
+        raise SystemExit("selftest FAIL: horizon-aware leakage guard did not fire")
+    except AssertionError:
+        pass
 
     bundle = {
         "models": models,
@@ -1125,11 +1184,18 @@ def cmd_train(args) -> None:
     if models is None:
         models, metrics = train_models(dataset, val_days=args.val_days, features=near_features)
 
-    # Far-horizon bundle: weather + calendar + 7-day-shifted regime features,
-    # for targets where D-1 prices / near-vintage ISO forecasts don't exist yet.
-    Xf = build_features(wx)
-    Xf = Xf.join(build_far_lag_features(lmp["lmp"], Xf.index))
-    dataset_far = Xf.join(lmp["lmp"], how="inner")
+    # Far-horizon bundle: weather + calendar + issue-relative price features.
+    # Each historical day is sampled at every horizon in FAR_TRAIN_HORIZONS
+    # with the correctly shifted features, so one model learns how the
+    # issue-to-target gap degrades the price anchor.
+    Xw = build_features(wx)
+    frames = []
+    for k in FAR_TRAIN_HORIZONS:
+        frames.append(
+            Xw.join(build_issue_lag_features(lmp, Xw.index, horizon_days=k))
+            .join(lmp["lmp"], how="inner")
+        )
+    dataset_far = pd.concat(frames).sort_index()
     models_far, metrics_far = train_models(
         dataset_far, val_days=args.val_days, features=FAR_FEATURES, label="far"
     )

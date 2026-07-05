@@ -55,3 +55,21 @@ Not broken today — but finding 2 costs accuracy and finding 3 leaves the
 availability rule unenforced at k ≥ 2. Both are addressed by the
 issue-relative redesign (horizon-sampled far training set, `horizon_days`
 feature, horizon-aware assert).
+
+## Amendment — independent verification found a DST edge-case skew
+
+A 3-angle adversarial verification pass (2 agreed, 1 refuted) produced a
+concrete counterexample overturning finding 1 at the DST boundary:
+`s.shift(freq="168h")` moves 168 *UTC* hours = 167 *PT clock* hours across a
+fall-back week. For HE24 of each of the 7 delivery days after a fall-back,
+`lag_7d` (and both rolling-window endpoints) read delivery day **T−6**, which
+at a k=7 issue is **I+1 — published 13:00 PT on I, after the 10:00 issue
+moment**. Training on full history baked those values in: train/serve skew on
+21 rows across Nov 2023/2024/2025 (fit, calibration, or validation windows
+depending on cache end). Magnitude is tiny (21 of ~28k rows) but the audit's
+blanket "no skew for k ≤ 7" claim was wrong.
+
+The issue-relative redesign eliminates the entire class: `build_issue_lag_features`
+does all arithmetic in PT calendar days (same-PT-hour lookup keyed by
+(delivery day, hour), regime windows over daily aggregates), so no UTC-hour
+shift can straddle a DST transition.
