@@ -1,0 +1,57 @@
+# Horizon integrity audit — far-bundle price features at D+k, k ≥ 3
+
+Audited 2026-07-05 against `caiso_dam_estimator.py` (commit e9c4c3a).
+Convention: issue day I = day predict runs; target T = I + k; DAM prices for
+delivery day X publish ~13:00 PT on X−1, so at a 10:00-PT issue moment only
+deliveries **through I itself** are published.
+
+## Trace
+
+Bundle routing: k ≥ 3 always takes the far bundle
+([caiso_dam_estimator.py:846](caiso_dam_estimator.py#L846) `days_ahead <= 2`
+guards the near attempt). The near-only features (`lag_1d`, 24h-shifted
+`roll7_mean`, `neg_share_30d`, fuel, ISO) are absent from `FAR_FEATURES` by
+construction, so the audit reduces to `build_far_lag_features`
+([caiso_dam_estimator.py:482-494](caiso_dam_estimator.py#L482)).
+
+For a target row at UTC hour t of delivery day T = I + k:
+
+| feature | code | value read | source delivery day | published at issue? |
+|---|---|---|---|---|
+| `lag_7d` | `s.shift(freq="168h")` (:488) | price at t−168h | T−7 = I+(k−7) | ✓ for k ≤ 7 |
+| `roll7_mean_far` | `roll7.shift(freq="168h")` (:489-490) | mean over (t−168h−7D, t−168h] | T−14 … T−7 | ✓ for k ≤ 7 |
+| `neg_share_30d_far` | `neg30.shift(freq="168h")` (:492-493) | share over (t−168h−30D, t−168h] | T−37 … T−7 | ✓ for k ≤ 7 |
+| `lag_1d` | — | **not in the far bundle** | — | n/a |
+
+Training builds the same target-relative values from full history (same
+function, [caiso_dam_estimator.py:1152-1154](caiso_dam_estimator.py#L1152)),
+and predict feeds it the cache truncated at the target-day boundary
+([caiso_dam_estimator.py:836](caiso_dam_estimator.py#L836)); for k ≤ 7 every
+value read lies at or before delivery day I, which the physical cache can
+contain only in published form. For k ≥ 8 the source day I+(k−7) ≥ I+1 is
+unpublished at issue, the cache lacks it, and the far NaN gate refuses.
+
+## Findings
+
+1. **No train/serve skew for k ≤ 7.** Feature definitions are identical in
+   training and serving (same builder, same target-relative shifts), and every
+   value read at serve time is published at issue. k ≥ 8 fails safe via the
+   NaN gate rather than silently degrading.
+2. **Information staleness, not leakage.** Anchoring at T−7 wastes freshness at
+   low k: at k=3 the deliveries I, I−1, I−2, I−3 (= T−3…T−6) are published and
+   unused. An issue-relative design (lag on the last published day + a
+   `horizon_days` feature) uses strictly more information at every k < 7.
+3. **Guard gap (regression risk).** `assert_day_ahead_safe`
+   ([caiso_dam_estimator.py:766](caiso_dam_estimator.py#L766)) anchors at the
+   *target* day. At real serve time cache physicality makes that sufficient,
+   but as an invariant it is horizon-blind: it would not catch a future edit
+   that adds an issue-illegal feature (e.g. `lag_1d`) to `FAR_FEATURES`, and it
+   cannot be used for honest historical simulation, where the cache *does*
+   contain post-issue data. Needs an issue-aware form.
+
+## Verdict
+
+Not broken today — but finding 2 costs accuracy and finding 3 leaves the
+availability rule unenforced at k ≥ 2. Both are addressed by the
+issue-relative redesign (horizon-sampled far training set, `horizon_days`
+feature, horizon-aware assert).
