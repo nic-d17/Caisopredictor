@@ -667,11 +667,88 @@ def train_models(
         gates = [
             ("beats weekly-persistence MAE", metrics["mae_p50"] < metrics["mae_naive_weekly"]),
             ("post-calibration coverage in [70%, 95%]", 0.70 <= cov_post <= 0.95),
-            ("|bias| < 3 $/MWh", abs(metrics["bias_p50"]) < 3.0),
+            ("|bias| < 2 $/MWh", abs(metrics["bias_p50"]) < 2.0),
         ]
         for name, ok in gates:
             print(f"[gates] {'PASS' if ok else 'FAIL'}: {name}")
     return models, metrics
+
+
+def run_ablation(dataset: pd.DataFrame, val_days: int) -> tuple[list[str], dict | None, dict | None]:
+    """Cumulative ablation ladder in commit order, one fresh conformal
+    calibration per row. Returns (kept_features, models, metrics) for the
+    shipped near bundle; models/metrics are None if a retrain is needed."""
+    cal_base = [c for c in CALENDAR_FEATURES
+                if c not in ("day_before_holiday", "day_after_holiday", "observed_holiday")]
+    lag4 = ["lag_1d", "lag_7d", "roll7_mean", "neg_share_30d"]
+    g3 = ["vol_7d", "cong_share_7d", "day_before_holiday", "day_after_holiday", "observed_holiday"]
+    ladder = [
+        ("lags-only", None, lag4 + cal_base),
+        ("lags+weather", None, lag4 + cal_base + WEATHER_FEATURES),
+        ("+fuel/carbon", FUEL_FEATURES, lag4 + cal_base + WEATHER_FEATURES + FUEL_FEATURES),
+        ("+ISO forecasts", ISO_FEATURES,
+         lag4 + cal_base + WEATHER_FEATURES + FUEL_FEATURES + ISO_FEATURES),
+        ("full (+free)", g3,
+         lag4 + cal_base + WEATHER_FEATURES + FUEL_FEATURES + ISO_FEATURES + g3),
+    ]
+    rows = []
+    for name, _, feats in ladder:
+        mdls, m = train_models(dataset, val_days=val_days, features=feats, label=name)
+        rows.append((name, feats, mdls, m))
+
+    print("\n[ablation] 90-day holdout, fresh 45-day conformal calibration per row")
+    print(f"{'model':<16} {'MAE':>6} {'dMAE':>6} {'RMSE':>6} {'cover':>6} {'bias':>7}  verdict")
+    dropped_groups: list[list[str]] = []
+    prev_mae = None
+    for (name, group, feats), (_, _, mdls, m) in zip(
+        [(n, g, f) for n, g, f in ladder], rows
+    ):
+        d = "" if prev_mae is None else f"{prev_mae - m['mae_p50']:+.2f}"
+        verdict = ""
+        if group is not None:
+            if prev_mae - m["mae_p50"] >= 0.05:
+                verdict = "keep"
+            else:
+                verdict = "DROP (<0.05 MAE)"
+                dropped_groups.append(group)
+        print(f"{name:<16} {m['mae_p50']:>6.2f} {d:>6} {m['rmse_p50']:>6.2f} "
+              f"{m['band_coverage_p10_p90']:>6.0%} {m['bias_p50']:>+7.2f}  {verdict}")
+        prev_mae = m["mae_p50"]
+
+    # Permutation importance (P50 model of the full row, validation window).
+    from sklearn.inspection import permutation_importance
+    full_name, full_feats, full_models, full_metrics = rows[-1]
+    df = dataset.dropna(subset=full_feats + ["lmp"]).sort_index()
+    cutoff = df.index.max() - pd.Timedelta(days=val_days)
+    va = df[df.index > cutoff]
+    imp = permutation_importance(
+        full_models[0.5], va[full_feats], va["lmp"],
+        n_repeats=5, random_state=0, scoring="neg_mean_absolute_error",
+    )
+    top = sorted(zip(full_feats, imp.importances_mean, imp.importances_std),
+                 key=lambda t: -t[1])[:15]
+    print("\n[ablation] permutation importance, full-model P50 (dMAE when shuffled):")
+    for f, mean, std in top:
+        print(f"  {f:<18} {mean:+.3f} +/- {std:.3f}")
+
+    dropped = [f for grp in dropped_groups for f in grp]
+    kept = [f for f in rows[-1][1] if f not in dropped]
+    if not dropped:
+        return kept, full_models, full_metrics
+    # Ladder marginals are order-dependent; a group that looked flat mid-ladder
+    # can still carry weight jointly (interactions). Only drop if the joint
+    # removal is actually ~free.
+    print(f"[ablation] drop-rule candidate(s): {dropped}; testing joint removal")
+    mdls_k, m_k = train_models(dataset, val_days=val_days, features=kept, label="shipped")
+    if m_k["mae_p50"] - full_metrics["mae_p50"] >= 0.05:
+        print(
+            f"[ablation] joint removal costs {m_k['mae_p50'] - full_metrics['mae_p50']:+.2f} MAE "
+            f"({m_k['mae_p50']:.2f} vs {full_metrics['mae_p50']:.2f}) - ladder marginal "
+            f"understated the group; KEEPING {dropped}"
+        )
+        return rows[-1][1], full_models, full_metrics
+    print(f"[ablation] shipping without dropped group(s): {dropped}")
+    return kept, mdls_k, m_k
 
 
 # ---------------------------------------------------------------------------
@@ -738,19 +815,26 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
     node = (near or far)["node"]
 
     # Sources published before the 10:00 PT D-1 bid. The refresh window ends one
-    # day past the target: the last PT hours of D-1 carry UTC stamps on day D
-    # itself, and OASIS simply omits not-yet-published intervals.
+    # day past the last publishable delivery day (prices for D+1 publish ~13:00
+    # today, so today+2 is the horizon); the extra day covers the PT hours of
+    # D-1 whose UTC stamps land on day D. OASIS omits unpublished intervals.
     refresh_start = today_la - timedelta(days=14)
-    refresh_end = min(target, today_la + timedelta(days=1)) + timedelta(days=1)
-    print("[predict] refreshing DAM LMP cache for price-lag features")
-    lmp = _refresh_source("lag", f"lmp_{node}", fetch_dam_lmp, (node,),
-                          refresh_start, refresh_end, data_dir)
-    # Bid-time truncation: the cache may hold target-day prices (published
-    # 13:00 PT on D-1, after the 10:00 bid) - drop them before building
-    # features, then let the tripwire prove it.
+    refresh_end = min(target, today_la + timedelta(days=2)) + timedelta(days=1)
     bid_boundary = pd.Timestamp(f"{target}", tz=LA_TZ)
-    lmp = lmp[lmp.index < bid_boundary]
-    assert_day_ahead_safe(target, lmp=lmp)
+    needs_lmp = any(
+        b is not None and any(f in b["features"] for f in LAG_FEATURES + FAR_LAG_FEATURES)
+        for b in (near, far)
+    )
+    lmp = None
+    if needs_lmp:  # legacy weather-only bundles skip the price machinery
+        print("[predict] refreshing DAM LMP cache for price-lag features")
+        lmp = _refresh_source("lag", f"lmp_{node}", fetch_dam_lmp, (node,),
+                              refresh_start, refresh_end, data_dir)
+        # Bid-time truncation: the cache may hold prices on/after the target day
+        # (published 13:00 PT on D-1, after the 10:00 bid) - drop them before
+        # building features, then let the tripwire prove it.
+        lmp = lmp[lmp.index < bid_boundary]
+        assert_day_ahead_safe(target, lmp=lmp)
 
     print(f"[predict] fetching weather forecast ({forecast_days} days ahead, 2 days back)")
     wx = fetch_weather_forecast(forecast_days=forecast_days, past_days=2)
@@ -1033,7 +1117,13 @@ def cmd_train(args) -> None:
     X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
     X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"], ren_fc["wind_fc"], X.index))
     dataset = X.join(lmp["lmp"], how="inner")
-    models, metrics = train_models(dataset, val_days=args.val_days)
+
+    near_features = FEATURES
+    models = metrics = None
+    if getattr(args, "ablation", False):
+        near_features, models, metrics = run_ablation(dataset, args.val_days)
+    if models is None:
+        models, metrics = train_models(dataset, val_days=args.val_days, features=near_features)
 
     # Far-horizon bundle: weather + calendar + 7-day-shifted regime features,
     # for targets where D-1 prices / near-vintage ISO forecasts don't exist yet.
@@ -1047,7 +1137,7 @@ def cmd_train(args) -> None:
     model_dir.mkdir(parents=True, exist_ok=True)
     common = {"node": args.node, "trained_at": str(pd.Timestamp.now(tz="UTC"))}
     for suffix, mdls, feats, mets in (
-        ("", models, FEATURES, metrics),
+        ("", models, near_features, metrics),
         ("_far", models_far, FAR_FEATURES, metrics_far),
     ):
         bundle = {
@@ -1167,6 +1257,8 @@ def main() -> None:
 
     t = sub.add_parser("train", help="fit quantile models on cached data")
     t.add_argument("--val-days", type=int, default=90)
+    t.add_argument("--ablation", action="store_true",
+                   help="run the cumulative feature-group ablation ladder first")
 
     pr = sub.add_parser("predict", help="estimate hourly DAM prices for a date")
     pr.add_argument("--date", default=None, help="YYYY-MM-DD, default tomorrow (LA time)")
