@@ -380,41 +380,84 @@ def _make_model(quantile: float):
     )
 
 
-def train_models(dataset: pd.DataFrame, val_days: int = 90) -> tuple[dict, dict]:
-    """dataset: FEATURES columns + 'lmp'. Returns (models_by_quantile, metrics)."""
+def train_models(dataset: pd.DataFrame, val_days: int = 90, calib_days: int = 45) -> tuple[dict, dict]:
+    """dataset: FEATURES columns + 'lmp'. Returns (models_by_quantile, metrics).
+
+    Split-conformal band calibration: the last `calib_days` of the training
+    window are held out from fitting; conformity scores E = max(p10-y, y-p90)
+    on that set give an 80th-percentile widening applied to both bounds at
+    predict time (stored in metrics['conformal_widen']).
+    """
     df = dataset.dropna(subset=FEATURES + ["lmp"]).sort_index()
-    if len(df) < 24 * 120:
-        raise RuntimeError(f"Only {len(df)} rows after joining. Fetch more history first.")
+    min_days = val_days + calib_days + 60  # holdouts plus a sane fit minimum
+    if len(df) < 24 * min_days:
+        raise RuntimeError(
+            f"Only {len(df)} rows after joining; need >= {min_days} days "
+            f"({val_days} validation + {calib_days} calibration + 60 fit). "
+            f"Fetch more history first."
+        )
 
     cutoff = df.index.max() - pd.Timedelta(days=val_days)
     tr, va = df[df.index <= cutoff], df[df.index > cutoff]
-    print(f"[train] {len(tr):,} train rows through {cutoff:%Y-%m-%d}, {len(va):,} validation rows")
+    calib_cutoff = cutoff - pd.Timedelta(days=calib_days)
+    fit, cal = tr[tr.index <= calib_cutoff], tr[tr.index > calib_cutoff]
+    print(
+        f"[train] {len(fit):,} fit rows through {calib_cutoff:%Y-%m-%d}, "
+        f"{len(cal):,} calibration rows, {len(va):,} validation rows"
+    )
 
     # Recency weighting: influence halves every 180 days of age, so the models
     # track the current price regime instead of averaging over three years.
-    age_days = (tr.index.max() - tr.index).total_seconds() / 86400.0
-    weights = np.asarray(0.5 ** (age_days / 180.0))
+    age_fit = (fit.index.max() - fit.index).total_seconds() / 86400.0
+    w_fit = np.asarray(0.5 ** (age_fit / 180.0))
+    age_full = (tr.index.max() - tr.index).total_seconds() / 86400.0
+    w_full = np.asarray(0.5 ** (age_full / 180.0))
 
+    # Only the interval models (P10/P90) are fit without the calibration window
+    # — conformity scores use just those bounds. The P50 point forecast never
+    # enters the scores, so it trains on the full window and pays no MAE cost.
     models = {}
-    for q in (0.1, 0.5, 0.9):
-        print(f"[train] fitting quantile {q:.2f} model")
+    for q, frame, w in ((0.1, fit, w_fit), (0.5, tr, w_full), (0.9, fit, w_fit)):
+        print(f"[train] fitting quantile {q:.2f} model on {len(frame):,} rows")
         m = _make_model(q)
-        m.fit(tr[FEATURES], tr["lmp"], sample_weight=weights)
+        m.fit(frame[FEATURES], frame["lmp"], sample_weight=w)
         models[q] = m
+
+    # Conformity scores on the held-out calibration window.
+    y_cal = cal["lmp"].to_numpy()
+    p10_cal = models[0.1].predict(cal[FEATURES])
+    p90_cal = models[0.9].predict(cal[FEATURES])
+    scores = np.maximum(p10_cal - y_cal, y_cal - p90_cal)
+    widen = float(np.quantile(scores, 0.80))
+    print(
+        f"[train] conformal: {len(cal):,} calib scores, raw calib coverage "
+        f"{np.mean((y_cal >= p10_cal) & (y_cal <= p90_cal)):.0%}, "
+        f"80th-pct widening {widen:+.2f} $/MWh per bound"
+    )
 
     p10 = models[0.1].predict(va[FEATURES])
     p50 = models[0.5].predict(va[FEATURES])
     p90 = models[0.9].predict(va[FEATURES])
     y = va["lmp"].to_numpy()
+    cov_pre = float(np.mean((y >= np.minimum(p10, p50)) & (y <= np.maximum(p90, p50))))
+    cov_post = float(
+        np.mean((y >= np.minimum(p10 - widen, p50)) & (y <= np.maximum(p90 + widen, p50)))
+    )
 
     naive = dataset["lmp"].shift(24 * 7).reindex(va.index).to_numpy()  # same hour last week
     mask = ~np.isnan(naive)
 
-    # Lags-only reference (no weather, same split/weights): quantifies what
-    # weather adds beyond regime anchoring.
+    # Fit-period P50 reference: what the point forecast would cost if it also
+    # gave up the calibration window (reported for transparency).
+    m_ref = _make_model(0.5)
+    m_ref.fit(fit[FEATURES], fit["lmp"], sample_weight=w_fit)
+    mae_fitonly = float(np.mean(np.abs(y - m_ref.predict(va[FEATURES]))))
+
+    # Lags-only reference (no weather, same data/weights as the shipped P50):
+    # quantifies what weather adds beyond regime anchoring.
     lags_only = LAG_FEATURES + CALENDAR_FEATURES
     m_lo = _make_model(0.5)
-    m_lo.fit(tr[lags_only], tr["lmp"], sample_weight=weights)
+    m_lo.fit(tr[lags_only], tr["lmp"], sample_weight=w_full)
     p50_lo = m_lo.predict(va[lags_only])
 
     metrics = {
@@ -422,26 +465,30 @@ def train_models(dataset: pd.DataFrame, val_days: int = 90) -> tuple[dict, dict]
         "val_end": str(va.index.max()),
         "mae_p50": float(np.mean(np.abs(y - p50))),
         "rmse_p50": float(np.sqrt(np.mean((y - p50) ** 2))),
-        "band_coverage_p10_p90": float(np.mean((y >= np.minimum(p10, p50)) & (y <= np.maximum(p90, p50)))),
+        "band_coverage_precal": cov_pre,
+        "band_coverage_p10_p90": cov_post,
+        "conformal_widen": widen,
         "bias_p50": float(np.mean(p50 - y)),
+        "mae_p50_fit_only_ref": mae_fitonly,
         "mae_naive_weekly": float(np.mean(np.abs(y[mask] - naive[mask]))) if mask.any() else float("nan"),
         "mae_lags_only": float(np.mean(np.abs(y - p50_lo))),
         "rmse_lags_only": float(np.sqrt(np.mean((y - p50_lo) ** 2))),
     }
     print(
         f"[train] validation MAE {metrics['mae_p50']:.2f} $/MWh | RMSE {metrics['rmse_p50']:.2f} "
-        f"| P10-P90 coverage {metrics['band_coverage_p10_p90']:.0%} "
+        f"| coverage {cov_pre:.0%} -> {cov_post:.0%} (pre -> post calibration) "
         f"| bias {metrics['bias_p50']:+.2f} "
         f"| weekly-persistence MAE {metrics['mae_naive_weekly']:.2f}"
     )
     print(
-        f"[train] lags-only (no weather) MAE {metrics['mae_lags_only']:.2f} "
-        f"| RMSE {metrics['rmse_lags_only']:.2f} "
+        f"[train] P50 without calib window would be MAE {mae_fitonly:.2f} "
+        f"(shipped full-train P50 saves {mae_fitonly - metrics['mae_p50']:+.2f}) "
+        f"| lags-only MAE {metrics['mae_lags_only']:.2f} "
         f"| weather adds {metrics['mae_lags_only'] - metrics['mae_p50']:+.2f} MAE"
     )
     gates = [
         ("beats weekly-persistence MAE", metrics["mae_p50"] < metrics["mae_naive_weekly"]),
-        ("P10-P90 coverage in [60%, 98%]", 0.60 <= metrics["band_coverage_p10_p90"] <= 0.98),
+        ("post-calibration coverage in [70%, 95%]", 0.70 <= cov_post <= 0.95),
         ("|bias| < 3 $/MWh", abs(metrics["bias_p50"]) < 3.0),
     ]
     for name, ok in gates:
@@ -459,9 +506,10 @@ def estimate_for_frame(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise RuntimeError(f"Feature columns missing at predict time: {missing}")
     Xs = X[feats]
-    p10 = bundle["models"][0.1].predict(Xs)
+    widen = float(bundle.get("conformal_widen", 0.0))  # 0.0 for pre-conformal bundles
+    p10 = bundle["models"][0.1].predict(Xs) - widen
     p50 = bundle["models"][0.5].predict(Xs)
-    p90 = bundle["models"][0.9].predict(Xs)
+    p90 = bundle["models"][0.9].predict(Xs) + widen
     out = pd.DataFrame(
         {"p10": np.minimum(p10, p50), "p50": p50, "p90": np.maximum(p90, p50)}, index=X.index
     )
@@ -622,7 +670,12 @@ def selftest() -> None:
     assert metrics["mae_p50"] < 10.0, f"selftest MAE too high: {metrics['mae_p50']:.2f}"
     assert 0.55 <= metrics["band_coverage_p10_p90"] <= 0.99, "selftest band coverage off"
 
-    bundle = {"models": models, "features": FEATURES, "node": "SELFTEST"}
+    bundle = {
+        "models": models,
+        "features": FEATURES,
+        "node": "SELFTEST",
+        "conformal_widen": metrics["conformal_widen"],
+    }
     target = idx[-30].tz_convert(LA_TZ).date()
     la_dates = np.array(X.index.tz_convert(LA_TZ).date)
     sel = X[la_dates == target]
@@ -677,6 +730,7 @@ def cmd_train(args) -> None:
         "features": FEATURES,
         "node": args.node,
         "metrics": metrics,
+        "conformal_widen": metrics["conformal_widen"],
         "trained_at": str(pd.Timestamp.now(tz="UTC")),
         "train_rows": int(len(dataset.dropna())),
     }
@@ -719,14 +773,17 @@ def cmd_evaluate(args) -> None:
             f"No DAM actuals for {target} yet. CAISO publishes day D around 13:00 PT "
             f"on D-1; try again after that."
         )
-    act = pd.DataFrame({"he_pt": pt_idx[mask].hour + 1, "actual": s.to_numpy()[mask]})
-    joined = fc.merge(act, on="he_pt", how="left")
-    if joined["actual"].isna().any():
-        missing = joined.loc[joined["actual"].isna(), "he_pt"].tolist()
+    # Align positionally, not on he_pt: both frames are chronological over the
+    # same PT day, and he_pt duplicates on the DST fall-back day (25 hours,
+    # two HE 2 rows) would turn a keyed merge into a cartesian join.
+    actual = s.to_numpy()[mask]
+    if len(actual) != len(fc):
         raise SystemExit(
-            f"Actuals incomplete for {target}: missing HE {missing}. CAISO publishes "
-            f"day D around 13:00 PT on D-1; try again after that."
+            f"Actuals incomplete for {target}: {len(actual)} of {len(fc)} hours "
+            f"published. CAISO publishes day D around 13:00 PT on D-1; try again after that."
         )
+    joined = fc.copy()
+    joined["actual"] = actual
 
     joined["err"] = joined["actual"] - joined["p50"]
     joined["in_band"] = (joined["actual"] >= joined["p10"]) & (joined["actual"] <= joined["p90"])
@@ -740,14 +797,18 @@ def cmd_evaluate(args) -> None:
         f"| band hit rate {hit:.0%} ({int(joined['in_band'].sum())}/{len(joined)})"
     )
 
-    # Append to the running scorecard; rerunning a date replaces its rows.
+    # Append to the running scorecard; rerunning a (date, node) replaces its rows.
     sc_path = out_dir / "scorecard.csv"
     rows = joined[["he_pt", "p10", "p50", "p90", "actual"]].copy()
+    rows.insert(0, "node", node)
     rows.insert(0, "date", str(target))
     if sc_path.exists():
         old = pd.read_csv(sc_path, dtype={"date": str})
-        rows = pd.concat([old[old["date"] != str(target)], rows], ignore_index=True)
-    rows = rows.sort_values(["date", "he_pt"], kind="stable")
+        if "node" not in old.columns:  # scorecards from before the node column
+            old.insert(1, "node", DEFAULT_NODE)
+        keep = (old["date"] != str(target)) | (old["node"] != node)
+        rows = pd.concat([old[keep], rows], ignore_index=True)
+    rows = rows.sort_values(["date", "node", "he_pt"], kind="stable")
     rows.to_csv(sc_path, index=False)
     print(f"[evaluate] scorecard updated -> {sc_path} ({len(rows)} rows)")
 
