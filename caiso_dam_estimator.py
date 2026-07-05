@@ -114,7 +114,23 @@ LAG_FEATURES = ["lag_1d", "lag_7d", "roll7_mean", "neg_share_30d"]
 # cost; the GHG allowance price is the carbon adder on top of it).
 FUEL_FEATURES = ["gas_lag1", "ghg_lag1"]
 
-FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES + FUEL_FEATURES
+# CAISO's own day-ahead quantities. Vintages chosen for publication strictly
+# before the 10:00 PT D-1 bid deadline, identical in training and predict:
+#   load:  SLD_FCST market_run_id=2DA (published on D-2; the DAM-vintage load
+#          forecast lands ~09:15 on D-1, too tight to rely on)
+#   solar/wind: SLD_REN_FCST market_run_id=DAM - the only forecast vintage
+#          OASIS carries; it is the *input* forecast to the DAM run, published
+#          ~05:30-06:00 PT on D-1, before the bid deadline.
+ISO_FEATURES = ["load_fc", "solar_fc", "wind_fc", "net_load_fc"]
+
+FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES + FUEL_FEATURES + ISO_FEATURES
+
+# Far-horizon feature set (D+3 and beyond): drops everything whose inputs are
+# unpublished at bid time for far targets - lag_1d, the 24h-shifted rolling
+# stats, prior-day fuel, and the near-horizon ISO forecasts. Rolling stats
+# reappear shifted a full 7 days, and lag_7d stays valid for horizons <= 6 days.
+FAR_LAG_FEATURES = ["lag_7d", "roll7_mean_far", "neg_share_30d_far"]
+FAR_FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + FAR_LAG_FEATURES
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "caiso-dam-estimator/0.1"})
@@ -255,6 +271,37 @@ def fetch_ghg_prices(start: date, end: date, data_dir: Path) -> pd.DataFrame:
     params = {"queryname": "PRC_GHG_ALLOWANCE", "version": "1"}
     return _fetch_oasis_cached(data_dir / "ghg_allowance.csv", params,
                                _parse_ghg, start, end, "ghg")
+
+
+def _parse_load_fc(raw: pd.DataFrame) -> pd.DataFrame:
+    df = raw[raw["TAC_AREA_NAME"] == "CA ISO-TAC"]
+    ts = pd.to_datetime(df["INTERVALSTARTTIME_GMT"], utc=True)
+    s = pd.Series(pd.to_numeric(df["MW"], errors="coerce").values, index=ts, name="load_fc")
+    return s[~s.index.duplicated(keep="last")].sort_index().to_frame("load_fc")
+
+
+def _parse_ren_fc(raw: pd.DataFrame) -> pd.DataFrame:
+    df = raw[raw["TRADING_HUB"] == "SP15"]
+    ts = pd.to_datetime(df["INTERVALSTARTTIME_GMT"], utc=True)
+    out = {}
+    for rtype, col in (("Solar", "solar_fc"), ("Wind", "wind_fc")):
+        sub = df[df["RENEWABLE_TYPE"] == rtype]
+        s = pd.Series(pd.to_numeric(sub["MW"], errors="coerce").values,
+                      index=ts[df["RENEWABLE_TYPE"] == rtype], name=col)
+        out[col] = s[~s.index.duplicated(keep="last")].sort_index()
+    return pd.DataFrame(out)
+
+
+def fetch_load_forecast(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    params = {"queryname": "SLD_FCST", "version": "1", "market_run_id": "2DA"}
+    return _fetch_oasis_cached(data_dir / "load_fc_2da.csv", params,
+                               _parse_load_fc, start, end, "load_fc")
+
+
+def fetch_ren_forecast(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    params = {"queryname": "SLD_REN_FCST", "version": "1", "market_run_id": "DAM"}
+    return _fetch_oasis_cached(data_dir / "ren_fc_dam_SP15.csv", params,
+                               _parse_ren_fc, start, end, "ren_fc")
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +454,33 @@ def build_lag_features(lmp: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
     return L
 
 
+def build_far_lag_features(lmp: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """Far-horizon regime features: like build_lag_features but every rolling
+    stat is shifted a full 7 days, so rows for D+3..D+6 only read prices
+    already published at bid time. lag_7d itself is valid through D+6."""
+    s = lmp.sort_index()
+    L = pd.DataFrame(index=index)
+    L["lag_7d"] = s.shift(freq="168h").reindex(index)
+    roll7 = s.rolling("7D", min_periods=168).mean()
+    L["roll7_mean_far"] = roll7.shift(freq="168h").reindex(index)
+    neg = s.lt(0.0).astype(float).mask(s.isna())
+    neg30 = neg.rolling("30D", min_periods=720).mean()
+    L["neg_share_30d_far"] = neg30.shift(freq="168h").reindex(index)
+    return L
+
+
+def build_iso_features(load_fc: pd.Series, solar_fc: pd.Series, wind_fc: pd.Series,
+                       index: pd.DatetimeIndex) -> pd.DataFrame:
+    """CAISO day-ahead quantities aligned to the target hour (they are forecasts
+    FOR hour t published before the bid, so no shift is applied)."""
+    I = pd.DataFrame(index=index)
+    I["load_fc"] = load_fc.reindex(index)
+    I["solar_fc"] = solar_fc.reindex(index)
+    I["wind_fc"] = wind_fc.reindex(index)
+    I["net_load_fc"] = I["load_fc"] - I["solar_fc"] - I["wind_fc"]
+    return I
+
+
 def build_fuel_features(gas: pd.Series, ghg: pd.Series, index: pd.DatetimeIndex) -> pd.DataFrame:
     """gas_lag1 / ghg_lag1: strictly the prior LA-day's daily value.
 
@@ -447,15 +521,22 @@ def _make_model(quantile: float):
     )
 
 
-def train_models(dataset: pd.DataFrame, val_days: int = 90, calib_days: int = 45) -> tuple[dict, dict]:
-    """dataset: FEATURES columns + 'lmp'. Returns (models_by_quantile, metrics).
+def train_models(
+    dataset: pd.DataFrame,
+    val_days: int = 90,
+    calib_days: int = 45,
+    features: list[str] | None = None,
+    label: str = "near",
+) -> tuple[dict, dict]:
+    """dataset: feature columns + 'lmp'. Returns (models_by_quantile, metrics).
 
     Split-conformal band calibration: the last `calib_days` of the training
     window are held out from fitting; conformity scores E = max(p10-y, y-p90)
     on that set give an 80th-percentile widening applied to both bounds at
     predict time (stored in metrics['conformal_widen']).
     """
-    df = dataset.dropna(subset=FEATURES + ["lmp"]).sort_index()
+    features = FEATURES if features is None else features
+    df = dataset.dropna(subset=features + ["lmp"]).sort_index()
     min_days = val_days + calib_days + 60  # holdouts plus a sane fit minimum
     if len(df) < 24 * min_days:
         raise RuntimeError(
@@ -469,7 +550,7 @@ def train_models(dataset: pd.DataFrame, val_days: int = 90, calib_days: int = 45
     calib_cutoff = cutoff - pd.Timedelta(days=calib_days)
     fit, cal = tr[tr.index <= calib_cutoff], tr[tr.index > calib_cutoff]
     print(
-        f"[train] {len(fit):,} fit rows through {calib_cutoff:%Y-%m-%d}, "
+        f"[train:{label}] {len(fit):,} fit rows through {calib_cutoff:%Y-%m-%d}, "
         f"{len(cal):,} calibration rows, {len(va):,} validation rows"
     )
 
@@ -485,26 +566,26 @@ def train_models(dataset: pd.DataFrame, val_days: int = 90, calib_days: int = 45
     # enters the scores, so it trains on the full window and pays no MAE cost.
     models = {}
     for q, frame, w in ((0.1, fit, w_fit), (0.5, tr, w_full), (0.9, fit, w_fit)):
-        print(f"[train] fitting quantile {q:.2f} model on {len(frame):,} rows")
+        print(f"[train:{label}] fitting quantile {q:.2f} model on {len(frame):,} rows")
         m = _make_model(q)
-        m.fit(frame[FEATURES], frame["lmp"], sample_weight=w)
+        m.fit(frame[features], frame["lmp"], sample_weight=w)
         models[q] = m
 
     # Conformity scores on the held-out calibration window.
     y_cal = cal["lmp"].to_numpy()
-    p10_cal = models[0.1].predict(cal[FEATURES])
-    p90_cal = models[0.9].predict(cal[FEATURES])
+    p10_cal = models[0.1].predict(cal[features])
+    p90_cal = models[0.9].predict(cal[features])
     scores = np.maximum(p10_cal - y_cal, y_cal - p90_cal)
     widen = float(np.quantile(scores, 0.80))
     print(
-        f"[train] conformal: {len(cal):,} calib scores, raw calib coverage "
+        f"[train:{label}] conformal: {len(cal):,} calib scores, raw calib coverage "
         f"{np.mean((y_cal >= p10_cal) & (y_cal <= p90_cal)):.0%}, "
         f"80th-pct widening {widen:+.2f} $/MWh per bound"
     )
 
-    p10 = models[0.1].predict(va[FEATURES])
-    p50 = models[0.5].predict(va[FEATURES])
-    p90 = models[0.9].predict(va[FEATURES])
+    p10 = models[0.1].predict(va[features])
+    p50 = models[0.5].predict(va[features])
+    p90 = models[0.9].predict(va[features])
     y = va["lmp"].to_numpy()
     cov_pre = float(np.mean((y >= np.minimum(p10, p50)) & (y <= np.maximum(p90, p50))))
     cov_post = float(
@@ -517,15 +598,8 @@ def train_models(dataset: pd.DataFrame, val_days: int = 90, calib_days: int = 45
     # Fit-period P50 reference: what the point forecast would cost if it also
     # gave up the calibration window (reported for transparency).
     m_ref = _make_model(0.5)
-    m_ref.fit(fit[FEATURES], fit["lmp"], sample_weight=w_fit)
-    mae_fitonly = float(np.mean(np.abs(y - m_ref.predict(va[FEATURES]))))
-
-    # Lags-only reference (no weather, same data/weights as the shipped P50):
-    # quantifies what weather adds beyond regime anchoring.
-    lags_only = LAG_FEATURES + CALENDAR_FEATURES
-    m_lo = _make_model(0.5)
-    m_lo.fit(tr[lags_only], tr["lmp"], sample_weight=w_full)
-    p50_lo = m_lo.predict(va[lags_only])
+    m_ref.fit(fit[features], fit["lmp"], sample_weight=w_fit)
+    mae_fitonly = float(np.mean(np.abs(y - m_ref.predict(va[features]))))
 
     metrics = {
         "val_start": str(va.index.min()),
@@ -538,28 +612,40 @@ def train_models(dataset: pd.DataFrame, val_days: int = 90, calib_days: int = 45
         "bias_p50": float(np.mean(p50 - y)),
         "mae_p50_fit_only_ref": mae_fitonly,
         "mae_naive_weekly": float(np.mean(np.abs(y[mask] - naive[mask]))) if mask.any() else float("nan"),
-        "mae_lags_only": float(np.mean(np.abs(y - p50_lo))),
-        "rmse_lags_only": float(np.sqrt(np.mean((y - p50_lo) ** 2))),
     }
+
+    # Lags-only reference (no weather, same data/weights as the shipped P50):
+    # quantifies what weather adds beyond regime anchoring. Near set only.
+    if all(f in features for f in LAG_FEATURES):
+        lags_only = LAG_FEATURES + CALENDAR_FEATURES
+        m_lo = _make_model(0.5)
+        m_lo.fit(tr[lags_only], tr["lmp"], sample_weight=w_full)
+        p50_lo = m_lo.predict(va[lags_only])
+        metrics["mae_lags_only"] = float(np.mean(np.abs(y - p50_lo)))
+        metrics["rmse_lags_only"] = float(np.sqrt(np.mean((y - p50_lo) ** 2)))
+
     print(
-        f"[train] validation MAE {metrics['mae_p50']:.2f} $/MWh | RMSE {metrics['rmse_p50']:.2f} "
+        f"[train:{label}] validation MAE {metrics['mae_p50']:.2f} $/MWh | RMSE {metrics['rmse_p50']:.2f} "
         f"| coverage {cov_pre:.0%} -> {cov_post:.0%} (pre -> post calibration) "
         f"| bias {metrics['bias_p50']:+.2f} "
         f"| weekly-persistence MAE {metrics['mae_naive_weekly']:.2f}"
     )
+    extra = ""
+    if "mae_lags_only" in metrics:
+        extra = (f" | lags-only MAE {metrics['mae_lags_only']:.2f}"
+                 f" | weather adds {metrics['mae_lags_only'] - metrics['mae_p50']:+.2f} MAE")
     print(
-        f"[train] P50 without calib window would be MAE {mae_fitonly:.2f} "
-        f"(shipped full-train P50 saves {mae_fitonly - metrics['mae_p50']:+.2f}) "
-        f"| lags-only MAE {metrics['mae_lags_only']:.2f} "
-        f"| weather adds {metrics['mae_lags_only'] - metrics['mae_p50']:+.2f} MAE"
+        f"[train:{label}] P50 without calib window would be MAE {mae_fitonly:.2f} "
+        f"(shipped full-train P50 saves {mae_fitonly - metrics['mae_p50']:+.2f}){extra}"
     )
-    gates = [
-        ("beats weekly-persistence MAE", metrics["mae_p50"] < metrics["mae_naive_weekly"]),
-        ("post-calibration coverage in [70%, 95%]", 0.70 <= cov_post <= 0.95),
-        ("|bias| < 3 $/MWh", abs(metrics["bias_p50"]) < 3.0),
-    ]
-    for name, ok in gates:
-        print(f"[gates] {'PASS' if ok else 'FAIL'}: {name}")
+    if label == "near":  # formal gates apply to the day-ahead bundle
+        gates = [
+            ("beats weekly-persistence MAE", metrics["mae_p50"] < metrics["mae_naive_weekly"]),
+            ("post-calibration coverage in [70%, 95%]", 0.70 <= cov_post <= 0.95),
+            ("|bias| < 3 $/MWh", abs(metrics["bias_p50"]) < 3.0),
+        ]
+        for name, ok in gates:
+            print(f"[gates] {'PASS' if ok else 'FAIL'}: {name}")
     return models, metrics
 
 
@@ -583,79 +669,104 @@ def estimate_for_frame(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def predict_date(bundle: dict, target: date, out_dir: Path, data_dir: Path) -> pd.DataFrame:
+def _refresh_source(label: str, cache_name: str, fetcher, node_args, start, end, data_dir):
+    """Incremental refresh with stale-cache fallback; requires an existing cache."""
+    if _load_cache(data_dir / f"{cache_name}.csv") is None:
+        raise SystemExit(f"No {cache_name} cache for {label} features. Run `fetch` first.")
+    try:
+        return fetcher(*node_args, start, end, data_dir)
+    except Exception as e:  # noqa: BLE001 - stale cache may still cover the lags
+        print(f"[predict] WARNING: {label} refresh failed ({e}); using cached data")
+        return _load_cache(data_dir / f"{cache_name}.csv")
+
+
+def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> pd.DataFrame:
     today_la = pd.Timestamp.now(tz=LA_TZ).date()
     days_ahead = (target - today_la).days
     if days_ahead > 15:
         raise SystemExit(f"{target} is beyond the ~16 day weather forecast horizon.")
     forecast_days = int(np.clip(days_ahead + 2, 3, 16))
 
-    # Refresh the LMP cache so lag features for the target date are current.
-    # lag_1d needs D-1 and lag_7d needs D-7, both published before the DAM bid.
-    # Old weather-only bundles skip all of this.
-    node = bundle["node"]
-    lag_cols = [f for f in LAG_FEATURES if f in bundle["features"]]
-    fuel_cols = [f for f in FUEL_FEATURES if f in bundle["features"]]
-    lmp = None
-    if lag_cols:
-        if _load_cache(data_dir / f"lmp_{node}.csv") is None:
-            raise SystemExit(
-                "No LMP cache for price-lag features (a 14-day stub would poison "
-                "incremental fetching). Run `fetch` first."
-            )
-        print("[predict] refreshing DAM LMP cache for price-lag features")
-        # End one day past the target: the last PT hours of D-1 carry UTC stamps
-        # on day D itself, and OASIS simply omits not-yet-published intervals.
-        refresh_end = min(target, today_la + timedelta(days=1)) + timedelta(days=1)
-        try:
-            lmp = fetch_dam_lmp(node, today_la - timedelta(days=14), refresh_end, data_dir)
-        except Exception as e:  # noqa: BLE001 - stale cache may still cover the lags
-            print(f"[predict] WARNING: LMP refresh failed ({e}); falling back to cached prices")
-            lmp = _load_cache(data_dir / f"lmp_{node}.csv")
+    near, far = bundles.get("near"), bundles.get("far")
+    node = (near or far)["node"]
 
-    gas = ghg = None
-    if fuel_cols:
-        for name, fetcher in (("gas_socal_citygate", fetch_gas_prices), ("ghg_allowance", fetch_ghg_prices)):
-            if _load_cache(data_dir / f"{name}.csv") is None:
-                raise SystemExit(f"No {name} cache for fuel features. Run `fetch` first.")
-        refresh_end = min(target, today_la + timedelta(days=1)) + timedelta(days=1)
-        try:
-            gas = fetch_gas_prices(today_la - timedelta(days=14), refresh_end, data_dir)
-            ghg = fetch_ghg_prices(today_la - timedelta(days=14), refresh_end, data_dir)
-        except Exception as e:  # noqa: BLE001 - stale caches may still cover lag1
-            print(f"[predict] WARNING: fuel refresh failed ({e}); falling back to cached prices")
-        gas = gas if gas is not None else _load_cache(data_dir / "gas_socal_citygate.csv")
-        ghg = ghg if ghg is not None else _load_cache(data_dir / "ghg_allowance.csv")
+    # Sources published before the 10:00 PT D-1 bid. The refresh window ends one
+    # day past the target: the last PT hours of D-1 carry UTC stamps on day D
+    # itself, and OASIS simply omits not-yet-published intervals.
+    refresh_start = today_la - timedelta(days=14)
+    refresh_end = min(target, today_la + timedelta(days=1)) + timedelta(days=1)
+    print("[predict] refreshing DAM LMP cache for price-lag features")
+    lmp = _refresh_source("lag", f"lmp_{node}", fetch_dam_lmp, (node,),
+                          refresh_start, refresh_end, data_dir)
 
     print(f"[predict] fetching weather forecast ({forecast_days} days ahead, 2 days back)")
     wx = fetch_weather_forecast(forecast_days=forecast_days, past_days=2)
-    X = build_features(wx)
-    if lag_cols:
-        X = X.join(build_lag_features(lmp["lmp"], X.index))
-    if fuel_cols:
-        X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
 
-    la_dates = np.array(X.index.tz_convert(LA_TZ).date)
-    sel = X[la_dates == target]
-    if sel.empty:
-        raise SystemExit(f"No forecast hours found for {target}. Try a nearer date.")
+    # Try the full-featured near bundle for D+1/D+2; otherwise (or if any
+    # near-only feature is unpublished for the target) fall back to the
+    # far-horizon bundle.
+    chosen, sel = None, None
+    if near is not None and days_ahead <= 2:
+        gas = ghg = load_fc = ren_fc = None
+        if any(f in near["features"] for f in FUEL_FEATURES):
+            gas = _refresh_source("fuel", "gas_socal_citygate", fetch_gas_prices, (),
+                                  refresh_start, refresh_end, data_dir)
+            ghg = _refresh_source("fuel", "ghg_allowance", fetch_ghg_prices, (),
+                                  refresh_start, refresh_end, data_dir)
+        if any(f in near["features"] for f in ISO_FEATURES):
+            iso_end = target + timedelta(days=2)  # forecasts extend past today
+            load_fc = _refresh_source("ISO", "load_fc_2da", fetch_load_forecast, (),
+                                      refresh_start, iso_end, data_dir)
+            ren_fc = _refresh_source("ISO", "ren_fc_dam_SP15", fetch_ren_forecast, (),
+                                     refresh_start, iso_end, data_dir)
 
-    if lag_cols and sel[lag_cols].isna().to_numpy().any():
-        raise SystemExit(
-            f"Price-lag features incomplete for {target}: LMP cache covers through "
-            f"{lmp.index.max():%Y-%m-%d %H:%M} UTC but lag_1d needs all of D-1, lag_7d "
-            f"needs D-7, and the rolling stats need the trailing 30 days with no holes. "
-            f"Targets beyond tomorrow need D-1 prices that aren't published yet; "
-            f"otherwise rebuild history with `fetch`."
-        )
-    if fuel_cols and sel[fuel_cols].isna().to_numpy().any():
-        raise SystemExit(
-            f"Fuel features incomplete for {target}: gas cache ends "
-            f"{gas.index.max():%Y-%m-%d} / GHG ends {ghg.index.max():%Y-%m-%d} UTC, "
-            f"but gas_lag1/ghg_lag1 need the D-1 daily values. Refresh with `fetch`."
-        )
+        X = build_features(wx)
+        if any(f in near["features"] for f in LAG_FEATURES):
+            X = X.join(build_lag_features(lmp["lmp"], X.index))
+        if gas is not None:
+            X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
+        if load_fc is not None:
+            X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"],
+                                          ren_fc["wind_fc"], X.index))
+        la_dates = np.array(X.index.tz_convert(LA_TZ).date)
+        sel_near = X[la_dates == target]
+        if sel_near.empty:
+            raise SystemExit(f"No forecast hours found for {target}. Try a nearer date.")
+        na = sel_near[near["features"]].isna()
+        if na.to_numpy().any():
+            missing = sorted(na.any(axis=0)[na.any(axis=0)].index.tolist())
+            if far is None:
+                raise SystemExit(
+                    f"Features incomplete for {target} ({missing}) and no far-horizon "
+                    f"bundle available. Retrain, or try again after the sources publish."
+                )
+            print(f"[predict] near-bundle features unpublished for {target}: {missing}; "
+                  f"falling back to the far-horizon bundle")
+        else:
+            chosen, sel = near, sel_near
 
-    est = estimate_for_frame(bundle, sel)
+    if chosen is None:
+        if far is None:
+            raise SystemExit("No far-horizon bundle saved. Run `train` first.")
+        Xf = build_features(wx)
+        Xf = Xf.join(build_far_lag_features(lmp["lmp"], Xf.index))
+        la_dates = np.array(Xf.index.tz_convert(LA_TZ).date)
+        sel_far = Xf[la_dates == target]
+        if sel_far.empty:
+            raise SystemExit(f"No forecast hours found for {target}. Try a nearer date.")
+        na = sel_far[far["features"]].isna()
+        if na.to_numpy().any():
+            missing = sorted(na.any(axis=0)[na.any(axis=0)].index.tolist())
+            raise SystemExit(
+                f"Far-horizon features incomplete for {target}: {missing}. The far "
+                f"bundle reaches ~6 days out (lag_7d needs D-7 published prices); "
+                f"rebuild history with `fetch` if the cache has holes."
+            )
+        chosen, sel = far, sel_far
+
+    kind = "near" if chosen is near else "far"
+    print(f"[predict] using {kind} bundle ({len(chosen['features'])} features)")
+    est = estimate_for_frame(chosen, sel)
     pt = est.index.tz_convert(LA_TZ)
     # Raw arrays, not Series: a Series would be realigned against the string
     # index (pandas parses the labels back to timestamps), scrambling rows.
@@ -749,6 +860,12 @@ def selftest() -> None:
     fuel = build_fuel_features(gas, ghg, idx)
     X = X.join(fuel)
 
+    # Synthetic ISO day-ahead quantities, correlated with the weather drivers.
+    load_fc = pd.Series(25000 + 900 * X["cdd"] + 300 * X["hdd"] + rng.normal(0, 300, n), index=idx)
+    solar_fc = pd.Series(9.0 * X["rad_solar"] + rng.normal(0, 150, n), index=idx).clip(lower=0)
+    wind_fc = pd.Series(2500 * X["wind_pw"] + rng.normal(0, 100, n), index=idx).clip(lower=0)
+    X = X.join(build_iso_features(load_fc, solar_fc, wind_fc, idx))
+
     evening = ((X["hour"] >= 18) & (X["hour"] <= 21)).astype(float)
     y = (
         32.0
@@ -769,6 +886,13 @@ def selftest() -> None:
     models, metrics = train_models(dataset, val_days=45)
     assert metrics["mae_p50"] < 10.0, f"selftest MAE too high: {metrics['mae_p50']:.2f}"
     assert 0.55 <= metrics["band_coverage_p10_p90"] <= 0.99, "selftest band coverage off"
+
+    # Far-horizon bundle machinery must also run end to end.
+    Xf = build_features(wx).join(build_far_lag_features(y, idx))
+    dataset_far = Xf.copy()
+    dataset_far["lmp"] = y
+    _, metrics_far = train_models(dataset_far, val_days=45, features=FAR_FEATURES, label="far")
+    assert metrics_far["mae_p50"] < 12.0, f"selftest far MAE too high: {metrics_far['mae_p50']:.2f}"
 
     bundle = {
         "models": models,
@@ -799,6 +923,8 @@ def cmd_fetch(args) -> None:
     fetch_dam_lmp(args.node, start, lmp_end, data_dir)
     fetch_gas_prices(start, lmp_end, data_dir)
     fetch_ghg_prices(start, lmp_end, data_dir)
+    fetch_load_forecast(start, lmp_end, data_dir)
+    fetch_ren_forecast(start, lmp_end, data_dir)
     fetch_weather_history(start, wx_end, data_dir)
     print("[fetch] done")
 
@@ -823,28 +949,43 @@ def cmd_train(args) -> None:
 
     gas = _load_cache(data_dir / "gas_socal_citygate.csv")
     ghg = _load_cache(data_dir / "ghg_allowance.csv")
-    if gas is None or ghg is None:
-        raise SystemExit("Missing gas/GHG caches. Run `fetch` first.")
+    load_fc = _load_cache(data_dir / "load_fc_2da.csv")
+    ren_fc = _load_cache(data_dir / "ren_fc_dam_SP15.csv")
+    if gas is None or ghg is None or load_fc is None or ren_fc is None:
+        raise SystemExit("Missing gas/GHG/ISO-forecast caches. Run `fetch` first.")
 
     X = build_features(wx)
     X = X.join(build_lag_features(lmp["lmp"], X.index))
     X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
+    X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"], ren_fc["wind_fc"], X.index))
     dataset = X.join(lmp["lmp"], how="inner")
     models, metrics = train_models(dataset, val_days=args.val_days)
 
+    # Far-horizon bundle: weather + calendar + 7-day-shifted regime features,
+    # for targets where D-1 prices / near-vintage ISO forecasts don't exist yet.
+    Xf = build_features(wx)
+    Xf = Xf.join(build_far_lag_features(lmp["lmp"], Xf.index))
+    dataset_far = Xf.join(lmp["lmp"], how="inner")
+    models_far, metrics_far = train_models(
+        dataset_far, val_days=args.val_days, features=FAR_FEATURES, label="far"
+    )
+
     model_dir.mkdir(parents=True, exist_ok=True)
-    bundle = {
-        "models": models,
-        "features": FEATURES,
-        "node": args.node,
-        "metrics": metrics,
-        "conformal_widen": metrics["conformal_widen"],
-        "trained_at": str(pd.Timestamp.now(tz="UTC")),
-        "train_rows": int(len(dataset.dropna())),
-    }
-    path = model_dir / f"dam_{args.node}.joblib"
-    joblib.dump(bundle, path)
-    print(f"[train] saved model bundle -> {path}")
+    common = {"node": args.node, "trained_at": str(pd.Timestamp.now(tz="UTC"))}
+    for suffix, mdls, feats, mets in (
+        ("", models, FEATURES, metrics),
+        ("_far", models_far, FAR_FEATURES, metrics_far),
+    ):
+        bundle = {
+            **common,
+            "models": mdls,
+            "features": feats,
+            "metrics": mets,
+            "conformal_widen": mets["conformal_widen"],
+        }
+        path = model_dir / f"dam_{args.node}{suffix}.joblib"
+        joblib.dump(bundle, path)
+        print(f"[train] saved model bundle -> {path}")
 
 
 def cmd_evaluate(args) -> None:
@@ -926,13 +1067,16 @@ def cmd_predict(args) -> None:
     path = model_dir / f"dam_{args.node}.joblib"
     if not path.exists():
         raise SystemExit(f"No trained model at {path}. Run `train` first.")
-    bundle = joblib.load(path)
+    bundles = {"near": joblib.load(path)}
+    far_path = model_dir / f"dam_{args.node}_far.joblib"
+    if far_path.exists():
+        bundles["far"] = joblib.load(far_path)
 
     if args.date:
         target = date.fromisoformat(args.date)
     else:
         target = (pd.Timestamp.now(tz=LA_TZ) + pd.Timedelta(days=1)).date()
-    predict_date(bundle, target, out_dir, Path(args.data_dir))
+    predict_date(bundles, target, out_dir, Path(args.data_dir))
 
 
 def main() -> None:
