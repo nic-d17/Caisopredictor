@@ -14,6 +14,7 @@ Commands
   fetch      Download historical DAM LMPs (CAISO OASIS) and weather (Open-Meteo ERA5).
   train      Build features, fit quantile gradient boosting models, report validation stats.
   predict    Pull the weather forecast and estimate hourly DAM prices for a target date.
+  evaluate   Score a saved forecast against published DAM actuals; append to the scorecard.
 
 Data sources (free, no API keys)
   CAISO OASIS   https://oasis.caiso.com/oasisapi/SingleZip  (PRC_LMP, market_run_id=DAM)
@@ -684,6 +685,73 @@ def cmd_train(args) -> None:
     print(f"[train] saved model bundle -> {path}")
 
 
+def cmd_evaluate(args) -> None:
+    """Score a saved forecast CSV against published DAM actuals for one delivery date."""
+    data_dir, out_dir = Path(args.data_dir), Path(args.out_dir)
+    node = args.node
+    if args.date:
+        target = date.fromisoformat(args.date)
+    else:
+        target = (pd.Timestamp.now(tz=LA_TZ) + pd.Timedelta(days=1)).date()
+
+    fc_path = out_dir / f"dam_{node}_{target}.csv"
+    if not fc_path.exists():
+        raise SystemExit(f"No saved forecast at {fc_path}. Run `predict --date {target}` first.")
+    fc = pd.read_csv(fc_path)
+
+    if _load_cache(data_dir / f"lmp_{node}.csv") is None:
+        raise SystemExit("No LMP cache. Run `fetch` first.")
+    print("[evaluate] refreshing DAM LMP cache for actuals")
+    try:
+        # Through target+2 (exclusive UTC midnight): the last PT hours of the
+        # delivery day carry UTC stamps on target+1. OASIS omits unpublished
+        # intervals, so over-asking is harmless.
+        lmp = fetch_dam_lmp(node, target - timedelta(days=1), target + timedelta(days=2), data_dir)
+    except Exception as e:  # noqa: BLE001 - cached prices may already cover the day
+        print(f"[evaluate] WARNING: LMP refresh failed ({e}); using cached prices")
+        lmp = _load_cache(data_dir / f"lmp_{node}.csv")
+
+    s = lmp["lmp"]
+    pt_idx = s.index.tz_convert(LA_TZ)
+    mask = np.array(pt_idx.date) == target
+    if not mask.any():
+        raise SystemExit(
+            f"No DAM actuals for {target} yet. CAISO publishes day D around 13:00 PT "
+            f"on D-1; try again after that."
+        )
+    act = pd.DataFrame({"he_pt": pt_idx[mask].hour + 1, "actual": s.to_numpy()[mask]})
+    joined = fc.merge(act, on="he_pt", how="left")
+    if joined["actual"].isna().any():
+        missing = joined.loc[joined["actual"].isna(), "he_pt"].tolist()
+        raise SystemExit(
+            f"Actuals incomplete for {target}: missing HE {missing}. CAISO publishes "
+            f"day D around 13:00 PT on D-1; try again after that."
+        )
+
+    joined["err"] = joined["actual"] - joined["p50"]
+    joined["in_band"] = (joined["actual"] >= joined["p10"]) & (joined["actual"] <= joined["p90"])
+    print(f"\nScorecard {node} {target} (DAM actual vs forecast, $/MWh)\n")
+    print(joined[["he_pt", "p10", "p50", "p90", "actual", "err", "in_band"]].to_string(index=False))
+    mae = float(joined["err"].abs().mean())
+    bias = float((joined["p50"] - joined["actual"]).mean())
+    hit = float(joined["in_band"].mean())
+    print(
+        f"\n[evaluate] {target}: MAE {mae:.2f} | bias {bias:+.2f} "
+        f"| band hit rate {hit:.0%} ({int(joined['in_band'].sum())}/{len(joined)})"
+    )
+
+    # Append to the running scorecard; rerunning a date replaces its rows.
+    sc_path = out_dir / "scorecard.csv"
+    rows = joined[["he_pt", "p10", "p50", "p90", "actual"]].copy()
+    rows.insert(0, "date", str(target))
+    if sc_path.exists():
+        old = pd.read_csv(sc_path, dtype={"date": str})
+        rows = pd.concat([old[old["date"] != str(target)], rows], ignore_index=True)
+    rows = rows.sort_values(["date", "he_pt"], kind="stable")
+    rows.to_csv(sc_path, index=False)
+    print(f"[evaluate] scorecard updated -> {sc_path} ({len(rows)} rows)")
+
+
 def cmd_predict(args) -> None:
     model_dir, out_dir = Path(args.model_dir), Path(args.out_dir)
     path = model_dir / f"dam_{args.node}.joblib"
@@ -716,6 +784,9 @@ def main() -> None:
     pr = sub.add_parser("predict", help="estimate hourly DAM prices for a date")
     pr.add_argument("--date", default=None, help="YYYY-MM-DD, default tomorrow (LA time)")
 
+    ev = sub.add_parser("evaluate", help="score a saved forecast against DAM actuals")
+    ev.add_argument("--date", default=None, help="delivery date YYYY-MM-DD, default tomorrow (LA time)")
+
     sub.add_parser("selftest", help="run pipeline on synthetic data, no network")
 
     args = p.parse_args()
@@ -725,6 +796,8 @@ def main() -> None:
         cmd_train(args)
     elif args.cmd == "predict":
         cmd_predict(args)
+    elif args.cmd == "evaluate":
+        cmd_evaluate(args)
     elif args.cmd == "selftest":
         selftest()
 
