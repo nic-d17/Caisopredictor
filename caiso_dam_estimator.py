@@ -15,6 +15,8 @@ Commands
   train      Build features, fit quantile gradient boosting models, report validation stats.
   predict    Pull the weather forecast and estimate hourly DAM prices for a target date.
   evaluate   Score a saved forecast against published DAM actuals; append to the scorecard.
+  backtest   Horizon-stratified backtest (k=1..7) with issue-time masking.
+  replay     Replay a date range vs actuals with in/out-of-sample honesty labels.
 
 Data sources (free, no API keys)
   CAISO OASIS   https://oasis.caiso.com/oasisapi/SingleZip  (PRC_LMP, market_run_id=DAM)
@@ -654,6 +656,7 @@ def train_models(
     metrics = {
         "val_start": str(va.index.min()),
         "val_end": str(va.index.max()),
+        "train_cutoff": str(cutoff),  # P50 trains through here; later rows are OOS
         "mae_p50": float(np.mean(np.abs(y - p50))),
         "rmse_p50": float(np.sqrt(np.mean((y - p50) ** 2))),
         "band_coverage_precal": cov_pre,
@@ -980,7 +983,8 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
     return table
 
 
-def _plot_curve(table: pd.DataFrame, node: str, target: date, path: Path) -> None:
+def _plot_curve(table: pd.DataFrame, node: str, target: date, path: Path,
+                actual: np.ndarray | None = None) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -990,6 +994,8 @@ def _plot_curve(table: pd.DataFrame, node: str, target: date, path: Path) -> Non
     fig, ax = plt.subplots(figsize=(9, 4.5))
     ax.fill_between(x, table["p10"], table["p90"], alpha=0.25, label="P10-P90")
     ax.plot(x, table["p50"], marker="o", lw=2, label="P50")
+    if actual is not None:
+        ax.plot(x, actual, marker="x", lw=1.5, ls="--", color="black", label="actual")
     ax.set_xlabel("Hour ending (Pacific)")
     ax.set_ylabel("$/MWh")
     ax.set_title(f"CAISO DAM {node} - {target} (weather-driven estimate)")
@@ -1212,6 +1218,7 @@ def cmd_train(args) -> None:
             "features": feats,
             "metrics": mets,
             "conformal_widen": mets["conformal_widen"],
+            "train_end": str(pd.Timestamp(mets["train_cutoff"]).date()),
         }
         path = model_dir / f"dam_{args.node}{suffix}.joblib"
         joblib.dump(bundle, path)
@@ -1409,6 +1416,105 @@ def cmd_backtest(args) -> None:
         print(f"[gates] {'PASS' if ok else 'FAIL'}: {name}")
 
 
+def cmd_replay(args) -> None:
+    """Replay a historical window at horizon k: per-hour P10/P50/P90 vs actual
+    with issue-time feature masking, honesty-labeled in/out-of-sample. Output
+    goes to its own CSV; scorecard.csv stays live-issued forecasts only."""
+    data_dir, model_dir, out_dir = Path(args.data_dir), Path(args.model_dir), Path(args.out_dir)
+    start, end = date.fromisoformat(args.start), date.fromisoformat(args.end)
+    k = args.k
+    if k < 1 or k > 7:
+        raise SystemExit("replay supports --k 1..7")
+
+    near = joblib.load(model_dir / f"dam_{args.node}.joblib")
+    far_path = model_dir / f"dam_{args.node}_far.joblib"
+    far = joblib.load(far_path) if far_path.exists() else None
+    bundle = near if k == 1 else far
+    if bundle is None:
+        raise SystemExit(f"No far bundle for k={k}. Run `train` first.")
+    if bundle.get("train_end"):
+        train_end = pd.Timestamp(bundle["train_end"]).date()
+    else:
+        # Older bundles: the P50 trained through cutoff = val_start - 1h. A day
+        # counts as in-sample if ANY of its PT hours was trained on.
+        cutoff = pd.Timestamp(bundle["metrics"]["val_start"]) - pd.Timedelta(hours=1)
+        train_end = cutoff.tz_convert(LA_TZ).date()
+
+    lmp = _load_cache(data_dir / f"lmp_{args.node}.csv")
+    wx = _load_cache(data_dir / "weather_history.csv")
+    gas = _load_cache(data_dir / "gas_socal_citygate.csv")
+    ghg = _load_cache(data_dir / "ghg_allowance.csv")
+    load_fc = _load_cache(data_dir / "load_fc_2da.csv")
+    ren_fc = _load_cache(data_dir / "ren_fc_dam_SP15.csv")
+    if any(x is None for x in (lmp, wx, gas, ghg, load_fc, ren_fc)):
+        raise SystemExit("Missing caches. Run `fetch` first.")
+    print("[replay] CAVEAT: weather features are hindsight ERA5 reanalysis, not the "
+          "forecast vintage a real issue would have had")
+
+    X = build_features(wx)
+    if k == 1:
+        X = X.join(build_lag_features(lmp, X.index))
+        X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
+        X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"],
+                                      ren_fc["wind_fc"], X.index))
+    else:
+        X = X.join(build_issue_lag_features(lmp, X.index, horizon_days=k))
+    ds = X.join(lmp["lmp"], how="inner").dropna(subset=bundle["features"] + ["lmp"])
+
+    la_dates = pd.Index(ds.index.tz_convert(LA_TZ).date)
+    rows = ds[(la_dates >= start) & (la_dates <= end)]
+    if rows.empty:
+        raise SystemExit(f"No complete feature rows in [{start}, {end}]. Caches cover "
+                         f"{ds.index.min():%Y-%m-%d}..{ds.index.max():%Y-%m-%d} after warmup.")
+
+    est = estimate_for_frame(bundle, rows)
+    pt = rows.index.tz_convert(LA_TZ)
+    out = pd.DataFrame({
+        "date": pt.strftime("%Y-%m-%d"),
+        "he_pt": np.asarray(pt.hour + 1),
+        "p10": est["p10"].round(2).to_numpy(),
+        "p50": est["p50"].round(2).to_numpy(),
+        "p90": est["p90"].round(2).to_numpy(),
+        "actual": rows["lmp"].to_numpy(),
+        "in_sample": np.array([d <= train_end for d in pt.date], dtype=int),
+    })
+    csv_path = out_dir / f"replay_k{k}_{start}_{end}.csv"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out.to_csv(csv_path, index=False)
+
+    def _summary(sub: pd.DataFrame, label: str) -> None:
+        if sub.empty:
+            print(f"[replay] {label}: no rows")
+            return
+        err = sub["actual"] - sub["p50"]
+        cover = ((sub["actual"] >= sub["p10"]) & (sub["actual"] <= sub["p90"])).mean()
+        print(f"[replay] {label}: {len(sub):,} rows, {sub['date'].nunique()} days | "
+              f"MAE {err.abs().mean():.2f} | RMSE {np.sqrt((err ** 2).mean()):.2f} | "
+              f"bias {(-err).mean():+.2f} | band coverage {cover:.0%}")
+
+    print(f"[replay] k={k} ({'near' if k == 1 else 'far'} bundle), train_end {train_end}")
+    _summary(out[out["in_sample"] == 1], "in-sample    ")
+    _summary(out[out["in_sample"] == 0], "out-of-sample")
+
+    daily = out.assign(abs_err=(out["actual"] - out["p50"]).abs()).groupby("date").agg(
+        mae=("abs_err", "mean"), in_sample=("in_sample", "max"))
+    worst = daily.sort_values("mae", ascending=False).head(5)
+    print("[replay] worst 5 days by MAE:")
+    for d, r in worst.iterrows():
+        print(f"  {d}  MAE {r['mae']:6.2f}  {'in-sample' if r['in_sample'] else 'OOS'}")
+
+    if args.plot_date:
+        pd_ = args.plot_date
+        day = out[out["date"] == pd_]
+        if day.empty:
+            raise SystemExit(f"--plot-date {pd_} not inside the replayed range")
+        png = out_dir / f"replay_k{k}_{args.node}_{pd_}.png"
+        _plot_curve(day.reset_index(drop=True), args.node, pd_, png,
+                    actual=day["actual"].to_numpy())
+        print(f"[replay] plotted {pd_} -> {png}")
+    print(f"[replay] wrote {csv_path} ({len(out):,} rows); scorecard.csv untouched")
+
+
 def cmd_predict(args) -> None:
     model_dir, out_dir = Path(args.model_dir), Path(args.out_dir)
     path = model_dir / f"dam_{args.node}.joblib"
@@ -1452,6 +1558,12 @@ def main() -> None:
     bt = sub.add_parser("backtest", help="horizon-stratified backtest with issue-time masking")
     bt.add_argument("--days", type=int, default=120, help="delivery days in the window")
 
+    rp = sub.add_parser("replay", help="replay a date range vs actuals with honesty labels")
+    rp.add_argument("--start", required=True, help="first delivery date YYYY-MM-DD")
+    rp.add_argument("--end", required=True, help="last delivery date YYYY-MM-DD (inclusive)")
+    rp.add_argument("--k", type=int, default=1, help="issue horizon in days (default 1)")
+    rp.add_argument("--plot-date", default=None, help="render this day's band vs actual to PNG")
+
     sub.add_parser("selftest", help="run pipeline on synthetic data, no network")
 
     args = p.parse_args()
@@ -1465,6 +1577,8 @@ def main() -> None:
         cmd_evaluate(args)
     elif args.cmd == "backtest":
         cmd_backtest(args)
+    elif args.cmd == "replay":
+        cmd_replay(args)
     elif args.cmd == "selftest":
         selftest()
 
