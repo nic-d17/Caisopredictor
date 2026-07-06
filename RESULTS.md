@@ -121,18 +121,29 @@ k=1 OOS holdout, 90 days (headline; in-sample reported separately by the command
 | model (recentered P50) | 108 | 39.4 |
 | naive_weekly | 105 | 38.2 |
 
-Capture rate (model/perfect): **96.4%**. Forecast value (model − naive): **+1.2 $/kW-yr** (+3.3% over naive). Gates: perfect ≥ model on all 180 simulated days; model > naive on OOS total ($971,338 vs $940,705).
+Capture rate (model/perfect): **96.4%**. Forecast value (model − naive), three framings of the same number: **+1.24 $/kW-yr** = **$124,234/yr on the simulated 100 MW unit** = **46.0% of the naive-to-perfect gap closed** ($740/day gap). Gates: perfect ≥ model on all 180 simulated days; model > naive on OOS total ($971,338 vs $940,705).
 
 Horizon cost (same battery, committed on the D+3 forecast): 39.4 → **39.1 $/kW-yr** (capture 95.6%) — the D+1→D+3 horizon costs ~0.3 $/kW-yr.
 
-Bias experiment (k=3 OOS, same days, same battery) — the loss-function exhibit:
+Bias invariance (k=3 OOS, same days, same battery) — provable, confirmed empirically:
 
 | | MAE | bias | model $/kW-yr |
 |---|---|---|---|
 | before recentering | 7.87 | +4.29 | 39.1 |
 | after recentering | 7.02 | +1.11 | 39.1 |
 
-Recentering moved MAE by −0.85 (−11%) and bias by −3.18, and moved revenue by **−$275 on $963k (−0.03%, noise)** — the expected finding, confirmed emphatically: arbitrage revenue depends on hour ranking, not price level; a near-constant bias cancels between charge and discharge legs. MAE is the wrong loss function for this consumer.
+The invariance is two lines of algebra, since c_k is constant within a delivery day. Shifting prices by −c changes any feasible schedule's objective by
+`Σ(p−c)(d−ch) = Σp(d−ch) − c(Σd − Σch)`, and the terminal-SoC constraint forces `Σd = rte·Σch`, so
+`Δobjective = +c(1−rte)·Σch` — a uniform per-MWh-charged hurdle shift of c(1−rte) ≈ 3.2 × 0.14 ≈ **0.45 $/MWh, against a ~50 $/MWh TB4 spread**. Schedules are near-invariant; the −$275 on $963k (−0.03%) is the empirical confirmation. Corollary: **recentering's battery value is ~0 at every k** — its value is calibration honesty (bias, coverage, MAE), while the +1.24 $/kW-yr of forecast value lives entirely in hour-shape quality.
+
+Hour-shape isolation (one-off exhibit, `python exp_bundle_value.py`): old ERA5-trained vs current bundle, same LP, same 90 OOS days, both on the seam inputs they'd actually serve with, both under the identical walk-forward layer:
+
+| bundle | MAE | revenue | $/kW-yr |
+|---|---|---|---|
+| old (era5-trained) | 4.09 | $970,529 | 39.36 |
+| new (fcst-trained) | 4.02 | $971,300 | 39.39 |
+
+The bundle upgrade is worth **+0.03 $/kW-yr (~$3.1k/yr on 100 MW)** in battery dollars — the walk-forward layer absorbs most of the old bundle's disadvantage, and generation-to-generation hour-shape differences are small. The economically meaningful shape gap is model-vs-naive, not between model generations.
 
 Market context: mean TB4 spread 50.14 $/MWh (Apr 2023–Jul 2026), linear trend **−16.2 $/MWh per year** (`python battery_sim.py tb4` → forecasts/tb4_trend.png) — the spread-compression story.
 
