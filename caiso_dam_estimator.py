@@ -1214,6 +1214,11 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
     print(f"\nDaily avg P50 {table['p50'].mean():.2f} | on-peak (HE7-22) P50 {onpeak.mean():.2f}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Issue provenance: evaluate uses these to keep scorecard.csv live-issued
+    # only (re-issues under newer models go to the comparison table instead).
+    table["issued_at_utc"] = pd.Timestamp.now(tz="UTC").isoformat()
+    table["model_gen"] = (f"{chosen.get('weather_source', 'era5')}"
+                          f"@{str(chosen.get('trained_at', 'unknown'))[:10]}")
     csv_path = out_dir / f"dam_{node}_{target}.csv"
     table.to_csv(csv_path)
 
@@ -1544,6 +1549,17 @@ def cmd_evaluate(args) -> None:
         raise SystemExit(f"No saved forecast at {fc_path}. Run `predict --date {target}` first.")
     fc = pd.read_csv(fc_path)
 
+    # Live-at-issue rule: the DAM bid deadline for delivery day T is 10:00 PT
+    # on T-1. Forecasts issued later are re-issues (e.g. under a newer model)
+    # and go to forecasts/reissues.csv, never scorecard.csv. Pre-provenance
+    # CSVs are treated as live with generation 'untagged'.
+    model_gen, issued_live = "untagged", True
+    if "issued_at_utc" in fc.columns:
+        model_gen = str(fc.get("model_gen", pd.Series(["untagged"])).iloc[0])
+        issued_at = pd.Timestamp(fc["issued_at_utc"].iloc[0])
+        deadline = pd.Timestamp(f"{target - timedelta(days=1)} 10:00", tz=LA_TZ)
+        issued_live = issued_at <= deadline
+
     if _load_cache(data_dir / f"lmp_{node}.csv") is None:
         raise SystemExit("No LMP cache. Run `fetch` first.")
     print("[evaluate] refreshing DAM LMP cache for actuals")
@@ -1588,15 +1604,32 @@ def cmd_evaluate(args) -> None:
         f"| band hit rate {hit:.0%} ({int(joined['in_band'].sum())}/{len(joined)})"
     )
 
-    # Append to the running scorecard; rerunning a (date, node) replaces its rows.
-    sc_path = out_dir / "scorecard.csv"
     rows = joined[["he_pt", "p10", "p50", "p90", "actual"]].copy()
+    rows.insert(0, "model_gen", model_gen)
     rows.insert(0, "node", node)
     rows.insert(0, "date", str(target))
+    if not issued_live:
+        # Re-issue: record for the cross-generation comparison table only.
+        ri_path = out_dir / "reissues.csv"
+        if ri_path.exists():
+            old = pd.read_csv(ri_path, dtype={"date": str})
+            keep = ((old["date"] != str(target)) | (old["node"] != node)
+                    | (old["model_gen"] != model_gen))
+            rows = pd.concat([old[keep], rows], ignore_index=True)
+        rows = rows.sort_values(["date", "node", "model_gen", "he_pt"], kind="stable")
+        rows.to_csv(ri_path, index=False)
+        print(f"[evaluate] forecast was issued after the bid deadline (re-issue under "
+              f"{model_gen}); recorded to {ri_path}, scorecard untouched")
+        return
+
+    # Append to the running scorecard; rerunning a (date, node) replaces its rows.
+    sc_path = out_dir / "scorecard.csv"
     if sc_path.exists():
         old = pd.read_csv(sc_path, dtype={"date": str})
         if "node" not in old.columns:  # scorecards from before the node column
             old.insert(1, "node", DEFAULT_NODE)
+        if "model_gen" not in old.columns:  # scorecards from before provenance
+            old.insert(2, "model_gen", "untagged")
         keep = (old["date"] != str(target)) | (old["node"] != node)
         rows = pd.concat([old[keep], rows], ignore_index=True)
     rows = rows.sort_values(["date", "node", "he_pt"], kind="stable")
@@ -1673,7 +1706,8 @@ def cmd_backtest(args) -> None:
         y = rows["lmp"].to_numpy()
         return y, est
 
-    header = f"{'k':>2} {'bundle':<6} {'rows':>6} {'MAE':>6} {'bias':>7} {'cover':>6}   {'MAE(oos90)':>10} {'bias':>7} {'cover':>6}"
+    header = (f"{'k':>2} {'bundle':<6} {'rows':>6} {'MAE':>6} {'bias':>7} {'cover':>6}   "
+              f"{'MAE(oos90)':>10} {'bias':>7} {'cover':>6}   {'nMAE':>6} {'nBias':>7}")
     print(header)
     results = {}
     for k in range(1, 8):
@@ -1713,22 +1747,62 @@ def cmd_backtest(args) -> None:
                 )
 
         y, est = score(rows, bundle)
+        # naive_k: same-PT-hour LMP of the last delivery day published at a
+        # 10:00 PT issue (delivery T-k) - identical arithmetic to lag_recent.
+        naive = build_issue_lag_features(lmp, rows.index, horizon_days=k)["lag_recent"].to_numpy()
         oos = rows.index.tz_convert(LA_TZ).date >= oos_start
         res = {}
         for tag, m in (("all", np.ones(len(rows), bool)), ("oos", oos)):
-            yy, ee = y[m], est[m]
+            yy, ee, nn = y[m], est[m], naive[m]
+            ok = ~np.isnan(nn)
             res[tag] = {
                 "n": int(m.sum()),
                 "mae": float(np.mean(np.abs(yy - ee["p50"]))),
                 "bias": float(np.mean(ee["p50"] - yy)),
                 "cover": float(np.mean((yy >= ee["p10"]) & (yy <= ee["p90"]))),
+                "naive_mae": float(np.mean(np.abs(yy[ok] - nn[ok]))),
+                "naive_bias": float(np.mean(nn[ok] - yy[ok])),
             }
         results[k] = res
         a, o = res["all"], res["oos"]
         print(f"{k:>2} {'near' if k == 1 else 'far':<6} {a['n']:>6} {a['mae']:>6.2f} "
-              f"{a['bias']:>+7.2f} {a['cover']:>6.0%}   {o['mae']:>10.2f} {o['bias']:>+7.2f} {o['cover']:>6.0%}")
+              f"{a['bias']:>+7.2f} {a['cover']:>6.0%}   {o['mae']:>10.2f} {o['bias']:>+7.2f} {o['cover']:>6.0%}"
+              f"   {o['naive_mae']:>6.2f} {o['naive_bias']:>+7.2f}")
 
     print("\n[backtest] masking spot-checks passed at every horizon (10 days x 7 horizons)")
+
+    # Model-vs-naive verdict for the far horizons, stated plainly either way.
+    thin = [k for k in range(3, 8)
+            if results[k]["oos"]["naive_mae"] - results[k]["oos"]["mae"] < 0.3]
+    if thin:
+        margins = ", ".join(
+            f"k={k}: {results[k]['oos']['naive_mae'] - results[k]['oos']['mae']:+.2f}" for k in thin)
+        print(f"[backtest] VERDICT: the far bundle beats same-hour-naive by LESS than "
+              f"0.3 MAE at {margins}. Beyond D+2 the honest product may be naive plus "
+              f"a conformal band.")
+    else:
+        m_min = min(results[k]['oos']['naive_mae'] - results[k]['oos']['mae'] for k in range(3, 8))
+        print(f"[backtest] VERDICT: the far bundle clears same-hour-naive by >= 0.3 MAE "
+              f"at every k in 3..7 (min margin +{m_min:.2f}).")
+
+    # Horizon curve artifact: model vs naive OOS MAE by k.
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    ks = list(range(1, 8))
+    fig, ax = plt.subplots(figsize=(7, 4))
+    ax.plot(ks, [results[k]["oos"]["mae"] for k in ks], marker="o", lw=2, label="model")
+    ax.plot(ks, [results[k]["oos"]["naive_mae"] for k in ks], marker="s", lw=1.5,
+            ls="--", color="gray", label="naive (same PT hour, day T-k)")
+    ax.set_xlabel("issue horizon k (days)"); ax.set_ylabel("OOS-90 MAE ($/MWh)")
+    ax.set_title(f"CAISO DAM {args.node} - forecast skill by horizon")
+    ax.grid(alpha=0.3); ax.legend()
+    fig.tight_layout()
+    png = Path(args.out_dir) / "horizon_curve.png"
+    png.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(png, dpi=150)
+    plt.close(fig)
+    print(f"[backtest] horizon curve -> {png}")
     k1 = results[1]["oos"]["mae"]
     base = float(near["metrics"]["mae_p50"])  # re-baselined: the bundle's own validation MAE
     maes = [results[k]["oos"]["mae"] for k in range(1, 8)]
@@ -1739,6 +1813,77 @@ def cmd_backtest(args) -> None:
         ("degradation roughly monotone in k (0.15 tolerance)", mono),
     ]
     for name, ok in gates:
+        print(f"[gates] {'PASS' if ok else 'FAIL'}: {name}")
+
+
+def cmd_compare(args) -> None:
+    """Fair old-vs-new near-bundle comparison on seam-vintage inputs.
+
+    Both bundles are scored on seam(lead-1/2) frames because that is what the
+    near bundle now trains on AND what serve provides - the ERA5-trained
+    baseline is simply evaluated under the same serve conditions it would face
+    live. (An earlier rationale called the seam 'a vintage neither trained
+    on'; that predates the amended design in which near training moved to the
+    seam.) The baseline bundle comes from models/era5_baseline/.
+    """
+    data_dir, model_dir = Path(args.data_dir), Path(args.model_dir)
+    base_path = model_dir / "era5_baseline" / f"dam_{args.node}.joblib"
+    if not base_path.exists():
+        raise SystemExit(f"No baseline bundle at {base_path}.")
+    old_b = joblib.load(base_path)
+    new_b = joblib.load(model_dir / f"dam_{args.node}.joblib")
+
+    lmp = _load_cache(data_dir / f"lmp_{args.node}.csv")
+    gas = _load_cache(data_dir / "gas_socal_citygate.csv")
+    ghg = _load_cache(data_dir / "ghg_allowance.csv")
+    load_fc = _load_cache(data_dir / "load_fc_2da.csv")
+    ren_fc = _load_cache(data_dir / "ren_fc_dam_SP15.csv")
+    wxp = _load_cache(data_dir / "weather_prevrun.csv")
+    wx_era5 = _load_cache(data_dir / "weather_history.csv")
+    out_cache = _load_cache(data_dir / "outages_daily.csv")
+
+    def near_ds(wx, features):
+        X = build_features(wx)
+        X = X.join(build_lag_features(lmp, X.index))
+        X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
+        X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"],
+                                      ren_fc["wind_fc"], X.index))
+        if out_cache is not None and any(f in features for f in OUTAGE_FEATURES):
+            X = X.join(build_outage_features(out_cache, X.index, horizon_days=1))
+        return X.join(lmp["lmp"], how="inner").dropna(subset=features + ["lmp"])
+
+    def score(bundle, ds):
+        va = ds[ds.index > ds.index.max() - pd.Timedelta(days=args.val_days)]
+        est = estimate_for_frame(bundle, va)
+        y = va["lmp"].to_numpy()
+        return {"mae": float(np.mean(np.abs(y - est["p50"]))),
+                "rmse": float(np.sqrt(np.mean((y - est["p50"]) ** 2))),
+                "bias": float(np.mean(est["p50"] - y)),
+                "cover": float(np.mean((y >= est["p10"]) & (y <= est["p90"]))),
+                "win": f"{va.index.min():%Y-%m-%d}..{va.index.max():%Y-%m-%d}", "n": len(va)}
+
+    ds_seam = near_ds(select_issue_vintage(wxp, 1), new_b["features"])
+    ds_era5 = near_ds(wx_era5, old_b["features"])
+    end = min(ds_seam.index.max(), ds_era5.index.max())
+    r_os = score(old_b, ds_seam[ds_seam.index <= end])
+    r_ns = score(new_b, ds_seam[ds_seam.index <= end])
+    r_oe = score(old_b, ds_era5[ds_era5.index <= end])
+
+    print(f"[compare] holdout {r_ns['win']} ({r_ns['n']} rows), seam inputs = serve vintage")
+    print(f"{'config':<40}{'MAE':>7}{'RMSE':>7}{'bias':>8}{'cover':>7}")
+    for name, r in (("OLD era5-trained  @ seam inputs", r_os),
+                    ("NEW fcst-trained  @ seam inputs", r_ns),
+                    ("OLD era5-trained  @ ERA5 inputs (ref)", r_oe)):
+        print(f"{name:<40}{r['mae']:>7.2f}{r['rmse']:>7.2f}{r['bias']:>+8.2f}{r['cover']:>7.0%}")
+    print(f"[compare] hindsight delta (old @ seam minus old @ ERA5): "
+          f"{r_os['mae'] - r_oe['mae']:+.2f} $/MWh MAE")
+    d_new, d_old = abs(r_ns["cover"] - 0.80), abs(r_os["cover"] - 0.80)
+    for name, ok in (
+        (f"new beats old on MAE under seam inputs ({r_ns['mae']:.2f} vs {r_os['mae']:.2f})",
+         r_ns["mae"] < r_os["mae"]),
+        (f"coverage distance to nominal 80% (new {d_new:.0%} vs old {d_old:.0%})", d_new <= d_old),
+        (f"new coverage {r_ns['cover']:.0%} in [70%, 95%]", 0.70 <= r_ns["cover"] <= 0.95),
+    ):
         print(f"[gates] {'PASS' if ok else 'FAIL'}: {name}")
 
 
@@ -1767,15 +1912,24 @@ def cmd_replay(args) -> None:
         train_end = cutoff.tz_convert(LA_TZ).date()
 
     lmp = _load_cache(data_dir / f"lmp_{args.node}.csv")
-    wx = _load_cache(data_dir / "weather_history.csv")
     gas = _load_cache(data_dir / "gas_socal_citygate.csv")
     ghg = _load_cache(data_dir / "ghg_allowance.csv")
     load_fc = _load_cache(data_dir / "load_fc_2da.csv")
     ren_fc = _load_cache(data_dir / "ren_fc_dam_SP15.csv")
-    if any(x is None for x in (lmp, wx, gas, ghg, load_fc, ren_fc)):
+    if any(x is None for x in (lmp, gas, ghg, load_fc, ren_fc)):
         raise SystemExit("Missing caches. Run `fetch` first.")
-    print("[replay] CAVEAT: weather features are hindsight ERA5 reanalysis, not the "
-          "forecast vintage a real issue would have had")
+    if args.weather_source == "fcst":
+        wxp = _load_cache(data_dir / "weather_prevrun.csv")
+        if wxp is None:
+            raise SystemExit("Missing weather_prevrun.csv. Run `fetch` first.")
+        wx = select_issue_vintage(wxp, k)
+        print("[replay] weather: seam-vintage forecast weather (issue-available runs)")
+    else:
+        wx = _load_cache(data_dir / "weather_history.csv")
+        if wx is None:
+            raise SystemExit("Missing weather_history.csv. Run `fetch` first.")
+        print("[replay] CAVEAT: weather features are hindsight ERA5 reanalysis, not the "
+              "forecast vintage a real issue would have had")
 
     X = build_features(wx)
     if k == 1:
@@ -1797,6 +1951,7 @@ def cmd_replay(args) -> None:
                          f"{ds.index.min():%Y-%m-%d}..{ds.index.max():%Y-%m-%d} after warmup.")
 
     est = estimate_for_frame(bundle, rows)
+    naive = build_issue_lag_features(lmp, rows.index, horizon_days=k)["lag_recent"]
     pt = rows.index.tz_convert(LA_TZ)
     out = pd.DataFrame({
         "date": pt.strftime("%Y-%m-%d"),
@@ -1805,6 +1960,7 @@ def cmd_replay(args) -> None:
         "p50": est["p50"].round(2).to_numpy(),
         "p90": est["p90"].round(2).to_numpy(),
         "actual": rows["lmp"].to_numpy(),
+        "naive": naive.round(2).to_numpy(),
         "in_sample": np.array([d <= train_end for d in pt.date], dtype=int),
     })
     csv_path = out_dir / f"replay_k{k}_{start}_{end}.csv"
@@ -1816,10 +1972,12 @@ def cmd_replay(args) -> None:
             print(f"[replay] {label}: no rows")
             return
         err = sub["actual"] - sub["p50"]
+        nerr = sub["actual"] - sub["naive"]
         cover = ((sub["actual"] >= sub["p10"]) & (sub["actual"] <= sub["p90"])).mean()
         print(f"[replay] {label}: {len(sub):,} rows, {sub['date'].nunique()} days | "
               f"MAE {err.abs().mean():.2f} | RMSE {np.sqrt((err ** 2).mean()):.2f} | "
-              f"bias {(-err).mean():+.2f} | band coverage {cover:.0%}")
+              f"bias {(-err).mean():+.2f} | band coverage {cover:.0%} | "
+              f"naive MAE {nerr.abs().mean():.2f} bias {(-nerr).mean():+.2f}")
 
     print(f"[replay] k={k} ({'near' if k == 1 else 'far'} bundle), train_end {train_end}")
     _summary(out[out["in_sample"] == 1], "in-sample    ")
@@ -1889,6 +2047,9 @@ def main() -> None:
     bt = sub.add_parser("backtest", help="horizon-stratified backtest with issue-time masking")
     bt.add_argument("--days", type=int, default=120, help="delivery days in the window")
 
+    cp = sub.add_parser("compare", help="old-vs-new near bundle on seam-vintage inputs")
+    cp.add_argument("--val-days", type=int, default=90)
+
     rp = sub.add_parser("replay", help="replay a date range vs actuals with honesty labels")
     rp.add_argument("--start", required=True, help="first delivery date YYYY-MM-DD")
     rp.add_argument("--end", required=True, help="last delivery date YYYY-MM-DD (inclusive)")
@@ -1908,6 +2069,8 @@ def main() -> None:
         cmd_evaluate(args)
     elif args.cmd == "backtest":
         cmd_backtest(args)
+    elif args.cmd == "compare":
+        cmd_compare(args)
     elif args.cmd == "replay":
         cmd_replay(args)
     elif args.cmd == "selftest":

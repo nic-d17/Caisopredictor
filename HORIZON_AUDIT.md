@@ -106,3 +106,15 @@ The vintage tripwire lives in `select_issue_vintage` (raises on horizon < 1,
 horizon > 7, or missing lead columns); runtime frames carry no init
 timestamps, so bundles declare `weather_source`/`weather_lead` and predict
 warns when serving an ERA5-certified bundle.
+
+### Seam validation status (2026-07-05): PRELIMINARY, pending
+
+Snapshots available: 2 fetches, both on PT day 2026-07-05 (16:14 and 17:04 PT)
+— below the 3-distinct-day threshold, so no seam adjustment or retrain
+decision yet. Preliminary single-snapshot comparison (16:14 PT fetch for
+target 2026-07-06, 96 archive-covered hours): the live frame matches
+**lead 1** at every covered target-day hour (normalized deviation 0.39 vs
+0.67/0.66 for leads 2/3). Consistent with the seam arithmetic for a
+late-afternoon fetch; **non-decisive for the ~09:00 PT boundary question**,
+since by 23Z the post-16:00-UTC runs are published regardless. Re-run once
+three distinct fetch days exist, ideally including a fetch near 09:00 PT.
