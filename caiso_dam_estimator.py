@@ -176,6 +176,11 @@ def _save_cache(df: pd.DataFrame, path: Path) -> None:
     df.to_csv(path, index_label="ts_utc")
 
 
+def load_cache(path: Path) -> pd.DataFrame | None:
+    """Public alias used by battery_sim.py (library consumers)."""
+    return _load_cache(path)
+
+
 def _load_cache(path: Path) -> pd.DataFrame | None:
     if not path.exists():
         return None
