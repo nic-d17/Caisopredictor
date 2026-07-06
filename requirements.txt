@@ -8,3 +8,6 @@ joblib
 
 # approved exception: parses CAISO daily Curtailed/Non-Operational XLSX reports
 openpyxl
+
+# explicit (battery_sim.py LP solver; previously transitive via scikit-learn)
+scipy

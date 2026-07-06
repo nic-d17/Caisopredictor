@@ -105,8 +105,41 @@ Pre-provenance annotations: 2026-07-04 was issued same-day (not day-ahead; model
 | 2026-07-06 | Stage B (seam weather, re-issue) | 3.01 | 100% |
 | 2026-07-06 | Stage C (+outages, re-issue) | 2.67 | 100% |
 
+## Battery arbitrage simulation (forecast value in dollars)
+
+`python battery_sim.py run --replay-k1 forecasts/replay_k1_2026-03-01_2026-07-04.csv --replay-k3 forecasts/replay_k3_2026-03-01_2026-07-04.csv`
+
+**Scope limitation (explicit): DA energy arbitrage only — no AS, no RT, no capacity revenue. A floor on real storage revenue and a clean measure of forecast value, not a full revenue model.**
+
+Battery: 100 MW / 400 MWh, RTE 0.86, 1.0 cycle/day, $3/MWh discharge degradation, SoC0 50%, daily LP (HiGHS), terminal SoC = initial. Commit-then-settle: schedules committed on the forecast, settled on actuals; integrity proven by rebuilding 8 sampled days from forecast-only views (identical schedules).
+
+k=1 OOS holdout, 90 days (headline; in-sample reported separately by the command, never blended):
+
+| engine | $/MW-day | $/kW-yr |
+|---|---|---|
+| perfect foresight (ceiling) | 112 | 40.9 |
+| model (recentered P50) | 108 | 39.4 |
+| naive_weekly | 105 | 38.2 |
+
+Capture rate (model/perfect): **96.4%**. Forecast value (model − naive): **+1.2 $/kW-yr** (+3.3% over naive). Gates: perfect ≥ model on all 180 simulated days; model > naive on OOS total ($971,338 vs $940,705).
+
+Horizon cost (same battery, committed on the D+3 forecast): 39.4 → **39.1 $/kW-yr** (capture 95.6%) — the D+1→D+3 horizon costs ~0.3 $/kW-yr.
+
+Bias experiment (k=3 OOS, same days, same battery) — the loss-function exhibit:
+
+| | MAE | bias | model $/kW-yr |
+|---|---|---|---|
+| before recentering | 7.87 | +4.29 | 39.1 |
+| after recentering | 7.02 | +1.11 | 39.1 |
+
+Recentering moved MAE by −0.85 (−11%) and bias by −3.18, and moved revenue by **−$275 on $963k (−0.03%, noise)** — the expected finding, confirmed emphatically: arbitrage revenue depends on hour ranking, not price level; a near-constant bias cancels between charge and discharge legs. MAE is the wrong loss function for this consumer.
+
+Market context: mean TB4 spread 50.14 $/MWh (Apr 2023–Jul 2026), linear trend **−16.2 $/MWh per year** (`python battery_sim.py tb4` → forecasts/tb4_trend.png) — the spread-compression story.
+
 ## Plots
 
 - `forecasts/replay_k1_TH_SP15_GEN-APND_2026-06-04.png` — best OOS day (MAE 2.00). `python caiso_dam_estimator.py replay --start 2026-06-01 --end 2026-07-04 --plot-date 2026-06-04`
 - `forecasts/replay_k1_TH_SP15_GEN-APND_2026-07-04.png` — the 07-04 holiday miss. `... --plot-date 2026-07-04`
 - `forecasts/horizon_curve.png` — model vs naive OOS MAE by horizon. `python caiso_dam_estimator.py backtest`
+- `forecasts/dispatch_day.png` — committed dispatch vs price, median-revenue OOS day (charge in the negative midday trough, discharge on the morning shoulder and evening ramp). `python battery_sim.py run ...`
+- `forecasts/tb4_trend.png` — monthly TB4 spread with trend. `python battery_sim.py tb4`
