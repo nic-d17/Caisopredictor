@@ -139,7 +139,16 @@ FUEL_FEATURES = ["gas_lag1", "ghg_lag1"]
 #          ~05:30-06:00 PT on D-1, before the bid deadline.
 ISO_FEATURES = ["load_fc", "solar_fc", "wind_fc", "net_load_fc"]
 
-FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES + FUEL_FEATURES + ISO_FEATURES
+# Generator outages from CAISO's daily Curtailed and Non-Operational
+# Generators AM report (published ~08:30 PT, before the 10:00 issue, so the
+# issue day's own report is legal; a missing morning report falls back to the
+# prior available day via as-of alignment in build_outage_features).
+# outage_anom_30d is the deviation of the FORCED series from its trailing
+# 30-day mean - the planned component dominates maintenance seasonality.
+OUTAGE_FEATURES = ["outage_mw", "outage_forced_mw", "outage_anom_30d"]
+
+FEATURES = (WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES + FUEL_FEATURES
+            + ISO_FEATURES + OUTAGE_FEATURES)
 
 # Far-horizon feature set (D+2 and beyond): issue-relative price features.
 # For a target day T issued at horizon k, the last published delivery day is
@@ -149,7 +158,8 @@ FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + LAG_FEATURES + FUEL_FEATURES +
 # the near-source fallback and scored by the backtest, so it must be in the
 # trained support); training samples each historical day at every horizon.
 ISSUE_PRICE_FEATURES = ["lag_recent", "roll7_iss", "neg_share_30d_iss"]
-FAR_FEATURES = WEATHER_FEATURES + CALENDAR_FEATURES + ISSUE_PRICE_FEATURES + ["horizon_days"]
+FAR_FEATURES = (WEATHER_FEATURES + CALENDAR_FEATURES + ISSUE_PRICE_FEATURES
+                + ["horizon_days"] + OUTAGE_FEATURES)
 FAR_TRAIN_HORIZONS = range(2, 8)
 
 SESSION = requests.Session()
@@ -310,6 +320,96 @@ def _parse_ren_fc(raw: pd.DataFrame) -> pd.DataFrame:
                       index=ts[df["RENEWABLE_TYPE"] == rtype], name=col)
         out[col] = s[~s.index.duplicated(keep="last")].sort_index()
     return pd.DataFrame(out)
+
+
+OUTAGE_URL = "https://www.caiso.com/documents/curtailed-non-operational-generator-am-report-{slug}.xlsx"
+
+
+def fetch_outages(start: date, end: date, data_dir: Path) -> pd.DataFrame:
+    """Daily CAISO Curtailed/Non-Operational Generators AM report -> daily
+    aggregates (outage_mw, outage_forced_mw for BA=CISO rows).
+
+    Two URL eras: -YYYYMMDD.xlsx and -mon-dd-yyyy.xlsx (both verified live);
+    each date tries both. Missing days are logged and skipped - the as-of
+    alignment in build_outage_features falls back to the prior report.
+    Schema (stable 2023..2026, header row 8): Resource ID/Name, Outage Type
+    (Forced / Planned / Planned/Forced), Capacity (MW), Curtailed (MW), Zone,
+    BA. 'Forced' includes Planned/Forced (anything with a forced component).
+    """
+    cache = data_dir / "outages_daily.csv"
+    existing = _load_cache(cache)
+    fetch_from = start
+    if existing is not None and len(existing):
+        fetch_from = (existing.index.max() + pd.Timedelta(days=1)).date()
+    if fetch_from >= end:
+        print(f"[outage] cache already covers through {existing.index.max():%Y-%m-%d}")
+        return existing
+
+    rows, missing = [], []
+    d = fetch_from
+    n_total = (end - fetch_from).days
+    i = 0
+    while d < end:
+        i += 1
+        df = None
+        for slug in (f"{d:%Y%m%d}", f"{d:%b-%d-%Y}".lower()):
+            try:
+                r = SESSION.get(OUTAGE_URL.format(slug=slug), timeout=60)
+                if r.ok and r.content[:2] == b"PK":
+                    df = pd.read_excel(io.BytesIO(r.content), sheet_name=0, header=8)
+                    break
+            except Exception:  # noqa: BLE001 - try the other slug / skip the day
+                pass
+        if df is None or "Curtailed (MW)" not in df.columns:
+            missing.append(str(d))
+        else:
+            sub = df[df["BA"].astype(str).str.strip().str.upper() == "CISO"]
+            mw = pd.to_numeric(sub["Curtailed (MW)"], errors="coerce").fillna(0.0)
+            forced = mw[sub["Outage Type"].astype(str).str.upper().str.contains("FORCED")]
+            rows.append({"ts_utc": pd.Timestamp(d), "outage_mw": float(mw.sum()),
+                         "outage_forced_mw": float(forced.sum())})
+        if i % 50 == 0:
+            print(f"[outage] {i}/{n_total} days ({d})")
+        d += timedelta(days=1)
+        time.sleep(1.2)
+
+    if missing:
+        print(f"[outage] {len(missing)} missing report days (prior-day fallback applies): "
+              f"{missing[:5]}{'...' if len(missing) > 5 else ''}")
+    new = pd.DataFrame(rows).set_index("ts_utc") if rows else pd.DataFrame()
+    if new.empty and existing is None:
+        raise RuntimeError("No outage reports could be fetched")
+    new.index = pd.to_datetime(new.index, utc=True)
+    out = new if existing is None else pd.concat([existing, new])
+    out = out[~out.index.duplicated(keep="last")].sort_index()
+    _save_cache(out, cache)
+    print(f"[outage] cached {len(out):,} daily rows -> {cache}")
+    return out
+
+
+def build_outage_features(outages: pd.DataFrame, index: pd.DatetimeIndex,
+                          horizon_days: int) -> pd.DataFrame:
+    """As-of-issue outage state for each target row.
+
+    The AM report of issue day I = T - horizon_days publishes ~08:30 PT,
+    before the 10:00 issue, so I's own report is legal. If I's report is
+    missing, the prior available day's values stand in (forward-fill).
+    outage_anom_30d = forced - trailing-30-day mean of forced, both as of I.
+    """
+    daily = outages.copy()
+    daily.index = pd.Index(daily.index.date)
+    full = pd.Index(pd.date_range(min(daily.index), max(daily.index), freq="D").date)
+    filled = daily.reindex(full).ffill()
+    roll30 = filled["outage_forced_mw"].rolling(30, min_periods=15).mean()
+
+    la_date = pd.Series(index.tz_convert(LA_TZ).date, index=index)
+    issue = la_date - timedelta(days=horizon_days)
+    F = pd.DataFrame(index=index)
+    F["outage_mw"] = issue.map(pd.Series(filled["outage_mw"].to_numpy(), index=full))
+    F["outage_forced_mw"] = issue.map(pd.Series(filled["outage_forced_mw"].to_numpy(), index=full))
+    F["outage_anom_30d"] = issue.map(
+        pd.Series((filled["outage_forced_mw"] - roll30).to_numpy(), index=full))
+    return F
 
 
 def fetch_load_forecast(start: date, end: date, data_dir: Path) -> pd.DataFrame:
@@ -613,17 +713,18 @@ def build_issue_lag_features(
     return F
 
 
-def build_far_dataset(far_wx_by_k: dict[int, pd.DataFrame], lmp: pd.DataFrame) -> pd.DataFrame:
+def build_far_dataset(far_wx_by_k: dict[int, pd.DataFrame], lmp: pd.DataFrame,
+                      outages: pd.DataFrame | None = None) -> pd.DataFrame:
     """Horizon-sampled far training set: per horizon k, that horizon's weather
-    frame joined with issue-relative price features. Shared by cmd_train and
-    selftest so the lead plumbing is exercised offline."""
+    frame joined with issue-relative price (and outage) features. Shared by
+    cmd_train and selftest so the lead plumbing is exercised offline."""
     frames = []
     for k, wxk in sorted(far_wx_by_k.items()):
         Xk = build_features(wxk)
-        frames.append(
-            Xk.join(build_issue_lag_features(lmp, Xk.index, horizon_days=k))
-            .join(lmp["lmp"], how="inner")
-        )
+        Xk = Xk.join(build_issue_lag_features(lmp, Xk.index, horizon_days=k))
+        if outages is not None:
+            Xk = Xk.join(build_outage_features(outages, Xk.index, horizon_days=k))
+        frames.append(Xk.join(lmp["lmp"], how="inner"))
     return pd.concat(frames).sort_index()
 
 
@@ -828,13 +929,16 @@ def run_ablation(dataset: pd.DataFrame, val_days: int) -> tuple[list[str], dict 
          lag4 + cal_base + WEATHER_FEATURES + FUEL_FEATURES + ISO_FEATURES),
         ("full (+free)", g3,
          lag4 + cal_base + WEATHER_FEATURES + FUEL_FEATURES + ISO_FEATURES + g3),
+        ("+outages", OUTAGE_FEATURES,
+         lag4 + cal_base + WEATHER_FEATURES + FUEL_FEATURES + ISO_FEATURES + g3
+         + OUTAGE_FEATURES),
     ]
     rows = []
     for name, _, feats in ladder:
         mdls, m = train_models(dataset, val_days=val_days, features=feats, label=name)
         rows.append((name, feats, mdls, m))
 
-    print("\n[ablation] 90-day holdout, fresh 45-day conformal calibration per row")
+    print("\n[ablation] 90-day holdout, fresh conformal calibration per row")
     print(f"{'model':<16} {'MAE':>6} {'dMAE':>6} {'RMSE':>6} {'cover':>6} {'bias':>7}  verdict")
     dropped_groups: list[list[str]] = []
     prev_mae = None
@@ -1021,6 +1125,11 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
                                       refresh_start, iso_end, data_dir)
             ren_fc = _refresh_source("ISO", "ren_fc_dam_SP15", fetch_ren_forecast, (),
                                      refresh_start, iso_end, data_dir)
+        outages = None
+        if any(f in near["features"] for f in OUTAGE_FEATURES):
+            outages = _refresh_source("outage", "outages_daily", fetch_outages, (),
+                                      refresh_start, min(target, today_la + timedelta(days=1)),
+                                      data_dir)
 
         X = build_features(wx)
         if any(f in near["features"] for f in LAG_FEATURES):
@@ -1030,6 +1139,8 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
         if load_fc is not None:
             X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"],
                                           ren_fc["wind_fc"], X.index))
+        if outages is not None:
+            X = X.join(build_outage_features(outages, X.index, horizon_days=1))
         la_dates = np.array(X.index.tz_convert(LA_TZ).date)
         sel_near = X[la_dates == target]
         if sel_near.empty:
@@ -1058,6 +1169,10 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
         assert_day_ahead_safe(target, issue=issue, lmp=lmp_issue)
         Xf = build_features(wx)
         Xf = Xf.join(build_issue_lag_features(lmp_issue, Xf.index, horizon_days=k))
+        if any(f in far["features"] for f in OUTAGE_FEATURES):
+            out_far = _refresh_source("outage", "outages_daily", fetch_outages, (),
+                                      refresh_start, today_la + timedelta(days=1), data_dir)
+            Xf = Xf.join(build_outage_features(out_far, Xf.index, horizon_days=k))
         la_dates = np.array(Xf.index.tz_convert(LA_TZ).date)
         sel_far = Xf[la_dates == target]
         if sel_far.empty:
@@ -1181,6 +1296,17 @@ def selftest() -> None:
     wind_fc = pd.Series(2500 * X["wind_pw"] + rng.normal(0, 100, n), index=idx).clip(lower=0)
     X = X.join(build_iso_features(load_fc, solar_fc, wind_fc, idx))
 
+    # Synthetic daily outage report: seasonal planned + spiky forced component,
+    # with a few missing report days to exercise the as-of fallback.
+    n_days = n // 24
+    day_idx = pd.date_range(idx[0].normalize(), periods=n_days, freq="D", tz="UTC")
+    planned = 3000 + 1500 * np.sin(2 * np.pi * np.arange(n_days) / 365.0)
+    forced = np.abs(2000 + np.cumsum(rng.normal(0, 120, n_days)))
+    outages_synth = pd.DataFrame(
+        {"outage_mw": planned + forced, "outage_forced_mw": forced}, index=day_idx)
+    outages_synth = outages_synth.drop(outages_synth.index[100:103])  # missing days
+    X = X.join(build_outage_features(outages_synth, idx, horizon_days=1))
+
     evening = ((X["hour"] >= 18) & (X["hour"] <= 21)).astype(float)
     y = (
         32.0
@@ -1243,7 +1369,7 @@ def selftest() -> None:
     assert list(seam3.columns) == list(wx.columns), "seam frame schema mismatch"
 
     far_wx_by_k = {k: select_issue_vintage(wx_prev, k) for k in FAR_TRAIN_HORIZONS}
-    dataset_far = build_far_dataset(far_wx_by_k, lmp_frame)
+    dataset_far = build_far_dataset(far_wx_by_k, lmp_frame, outages_synth)
     _, metrics_far = train_models(dataset_far, val_days=45, features=FAR_FEATURES, label="far")
     assert metrics_far["mae_p50"] < 12.0, f"selftest far MAE too high: {metrics_far['mae_p50']:.2f}"
 
@@ -1298,6 +1424,7 @@ def cmd_fetch(args) -> None:
     # Forecast-vintage caches: each source has its own realtime lag.
     fetch_weather_histfcst(start, min(lmp_end, today - timedelta(days=HISTFCST_LAG_DAYS)), data_dir)
     fetch_weather_prevrun(max(start, PREVRUN_START), lmp_end, data_dir)
+    fetch_outages(start, lmp_end, data_dir)
     print("[fetch] done")
 
 
@@ -1350,10 +1477,15 @@ def cmd_train(args) -> None:
     if gas is None or ghg is None or load_fc is None or ren_fc is None:
         raise SystemExit("Missing gas/GHG/ISO-forecast caches. Run `fetch` first.")
 
+    outages = _load_cache(data_dir / "outages_daily.csv")
+    if outages is None:
+        raise SystemExit("Missing outages_daily.csv. Run `fetch` first.")
+
     X = build_features(wx)
     X = X.join(build_lag_features(lmp, X.index))
     X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
     X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"], ren_fc["wind_fc"], X.index))
+    X = X.join(build_outage_features(outages, X.index, horizon_days=1))
     dataset = X.join(lmp["lmp"], how="inner")
 
     near_features = FEATURES
@@ -1368,7 +1500,7 @@ def cmd_train(args) -> None:
     # with the correctly shifted price features AND (in fcst mode) the seam
     # weather vintage for that horizon, so one model learns how the
     # issue-to-target gap degrades both anchors.
-    dataset_far = build_far_dataset(far_wx_by_k, lmp)
+    dataset_far = build_far_dataset(far_wx_by_k, lmp, outages)
     models_far, metrics_far = train_models(
         dataset_far, val_days=args.val_days, features=FAR_FEATURES, label="far"
     )
@@ -1505,6 +1637,10 @@ def cmd_backtest(args) -> None:
     X = X.join(build_lag_features(lmp, X.index))
     X = X.join(build_fuel_features(gas["gas"], ghg["ghg"], X.index))
     X = X.join(build_iso_features(load_fc["load_fc"], ren_fc["solar_fc"], ren_fc["wind_fc"], X.index))
+    outages = _load_cache(data_dir / "outages_daily.csv")
+    if outages is None:
+        raise SystemExit("Missing outages_daily.csv. Run `fetch` first.")
+    X = X.join(build_outage_features(outages, X.index, horizon_days=1))
     ds = X.join(lmp["lmp"], how="inner").dropna(subset=near["features"] + ["lmp"])
 
     la_dates = pd.Index(ds.index.tz_convert(LA_TZ).date)
@@ -1548,6 +1684,7 @@ def cmd_backtest(args) -> None:
             Fk = build_issue_lag_features(lmp, window.index, horizon_days=k)
             Xk = build_features(wx_for_k[k]).reindex(window.index)
             rows = Xk[WEATHER_FEATURES + CALENDAR_FEATURES].assign(lmp=window["lmp"]).join(Fk)
+            rows = rows.join(build_outage_features(outages, rows.index, horizon_days=k))
             rows = rows.dropna(subset=far["features"] + ["lmp"])
             bundle = far
 
@@ -1648,6 +1785,9 @@ def cmd_replay(args) -> None:
                                       ren_fc["wind_fc"], X.index))
     else:
         X = X.join(build_issue_lag_features(lmp, X.index, horizon_days=k))
+    outages = _load_cache(data_dir / "outages_daily.csv")
+    if outages is not None and any(f in bundle["features"] for f in OUTAGE_FEATURES):
+        X = X.join(build_outage_features(outages, X.index, horizon_days=k))
     ds = X.join(lmp["lmp"], how="inner").dropna(subset=bundle["features"] + ["lmp"])
 
     la_dates = pd.Index(ds.index.tz_convert(LA_TZ).date)
