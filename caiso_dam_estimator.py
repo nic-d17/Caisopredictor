@@ -399,17 +399,19 @@ def build_outage_features(outages: pd.DataFrame, index: pd.DatetimeIndex,
 
     The AM report of issue day I = T - horizon_days publishes ~08:30 PT,
     before the 10:00 issue, so I's own report is legal. If I's report is
-    missing, the prior available day's values stand in (forward-fill).
+    missing, the prior available day's values stand in (forward-fill), capped
+    at 3 days of staleness — beyond that the features go NaN and the caller's
+    fallback/refusal logic applies.
     outage_anom_30d = forced - trailing-30-day mean of forced, both as of I.
     """
     daily = outages.copy()
     daily.index = pd.Index(daily.index.date)
-    full = pd.Index(pd.date_range(min(daily.index), max(daily.index), freq="D").date)
-    filled = daily.reindex(full).ffill()
-    roll30 = filled["outage_forced_mw"].rolling(30, min_periods=15).mean()
-
     la_date = pd.Series(index.tz_convert(LA_TZ).date, index=index)
     issue = la_date - timedelta(days=horizon_days)
+    end = max(max(daily.index), issue.max())
+    full = pd.Index(pd.date_range(min(daily.index), end, freq="D").date)
+    filled = daily.reindex(full).ffill(limit=3)
+    roll30 = filled["outage_forced_mw"].rolling(30, min_periods=15).mean()
     F = pd.DataFrame(index=index)
     F["outage_mw"] = issue.map(pd.Series(filled["outage_mw"].to_numpy(), index=full))
     F["outage_forced_mw"] = issue.map(pd.Series(filled["outage_forced_mw"].to_numpy(), index=full))
@@ -1285,13 +1287,24 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
     # Walk-forward issue-time layer: trailing recentering + trailing conformal,
     # computed by scoring the bundle's own simulated issues over the trailing
     # weeks from caches (strictly <= issue-day actuals; same rules as backtest).
+    # The prevrun cache must be refreshed here — only `fetch` otherwise extends
+    # it, and a frozen cache silently freezes c/w weeks in the past.
     k_eff = 1 if chosen is near else max(days_ahead, 1)
     c_t, w_t = 0.0, None
+    if _load_cache(data_dir / "weather_prevrun.csv") is not None:
+        _refresh_source("prevrun weather", "weather_prevrun", fetch_weather_prevrun,
+                        (), today_la - timedelta(days=70), today_la, data_dir)
     hist = _trailing_issue_rows(chosen, k_eff, data_dir, node, lmp)
     if hist is not None and len(hist):
         raw_h = estimate_for_frame(chosen, hist, widen=0.0)
         st_days, st_e, st_ep, _, _ = _walk_forward_state(raw_h, hist["lmp"], k_eff, None)
         c_t, w_t = _walk_forward_cw(target, k_eff, st_days, st_e, st_ep, None)
+        last_scored = max(st_days) if st_days else None
+        if last_scored is not None and (target - last_scored).days > k_eff + 3:
+            print(f"[predict] WARNING: walk-forward layer STALE — last scored "
+                  f"delivery day is {last_scored} for target {target}; shipping "
+                  f"c=0 and the bundle band instead of a weeks-old correction")
+            c_t, w_t = 0.0, None
     print(f"[predict] walk-forward layer at k={k_eff}: shift c={c_t:+.2f}, "
           f"band w={'bundle' if w_t is None else f'{w_t:.2f}'} "
           f"({len(hist) // 24 if hist is not None else 0} trailing scored days)")
@@ -1401,10 +1414,24 @@ def _emit_forecast(est: pd.DataFrame, node: str, target: date, out_dir: Path,
     # only (re-issues under newer models go to the comparison table instead).
     table["issued_at_utc"] = pd.Timestamp.now(tz="UTC").isoformat()
     table["model_gen"] = model_gen
-    csv_path = out_dir / f"dam_{node}_{target}.csv"
+    stem = f"dam_{node}_{target}"
+    csv_path = out_dir / f"{stem}.csv"
+    # A forecast issued before the 10:00 PT D-1 bid deadline is the scorecard's
+    # evidence and must never be overwritten by a later re-run.
+    deadline = pd.Timestamp(f"{target - timedelta(days=1)} 10:00", tz=LA_TZ)
+    if csv_path.exists():
+        try:
+            prev_issued = pd.Timestamp(pd.read_csv(csv_path)["issued_at_utc"].iloc[0])
+        except Exception:  # noqa: BLE001 - unreadable/legacy file: keep it too
+            prev_issued = None
+        if prev_issued is None or prev_issued <= deadline:
+            stem = f"{stem}.reissue-{pd.Timestamp.now(tz='UTC'):%Y%m%dT%H%M}Z"
+            csv_path = out_dir / f"{stem}.csv"
+            print(f"[predict] existing forecast for {target} was issued "
+                  f"pre-deadline; preserving it, writing this run to {csv_path}")
     table.to_csv(csv_path)
 
-    png_path = out_dir / f"dam_{node}_{target}.png"
+    png_path = out_dir / f"{stem}.png"
     _plot_curve(table, node, target, png_path)
     print(f"[predict] saved {csv_path} and {png_path}")
     return table
