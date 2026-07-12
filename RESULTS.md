@@ -92,6 +92,12 @@ Gate status, stated plainly: recentered k=1 MAE 4.02 **fails the literal "within
 | 2026-07-04 | 8.94 | −8.94 | 58% |
 | 2026-07-05 | 2.54 | −1.86 | 100% |
 | 2026-07-06 | 2.67 | −1.96 | 100% |
+| 2026-07-07 | 4.40 | −4.16 | 100% |
+| 2026-07-08 | 4.58 | −3.38 | 58% |
+
+Post-deadline re-issues (scheduler misfires; in reissues.csv, not scorecard): 07-09 MAE 4.20 (71% band), 07-10 MAE 2.38 (100%). No forecast exists for 07-11/07-12 (missed fires). Across all six day-ahead-quality days 07-05..07-10: **MAE 3.46 | bias −2.76 | band 88%**.
+
+The uniform negative bias (every live day under-forecast, vs +0.07 in backtest) was traced to a frozen walk-forward layer: `weather_prevrun.csv` was only extended by `fetch`, so serve-time recentering was computed from a trailing window ending 07-05 and never saw the live week. Fixed 2026-07-12 (`predict` now refreshes the prevrun cache and refuses a stale layer); with a fresh 60-day window the 07-13 issue shipped c=−0.12.
 
 Pre-provenance annotations: 2026-07-04 was issued same-day (not day-ahead; model generation pre-lag-features). 2026-07-05/06 rows reflect the last pre-rule regeneration; generation tags begin 2026-07-05.
 
