@@ -5,10 +5,10 @@
     "3": "model-far",
     "4": "model-far",
     "5": "model-far",
-    "6": "naive",
-    "7": "naive"
+    "6": "model-far",
+    "7": "model-far"
   },
   "rule": "model-far iff margin>=0.3 and cover in [0.70,0.95]",
-  "decided_at": "2026-07-06 02:43:33.802704+00:00",
+  "decided_at": "2026-07-12 19:37:14.193477+00:00",
   "window_days": 120
 }

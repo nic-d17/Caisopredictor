@@ -1005,8 +1005,9 @@ def run_ablation(dataset: pd.DataFrame, val_days: int) -> tuple[list[str], dict 
 # Prediction
 # ---------------------------------------------------------------------------
 
-def estimate_for_frame(bundle: dict, X: pd.DataFrame, widen: float | None = None,
-                       shift: float = 0.0) -> pd.DataFrame:
+def estimate_for_frame(bundle: dict, X: pd.DataFrame,
+                       widen: float | np.ndarray | None = None,
+                       shift: float | np.ndarray = 0.0) -> pd.DataFrame:
     """Quantile predictions with conformal widening.
 
     widen=None uses the bundle's trained widening; widen=0.0 yields the raw
@@ -1034,26 +1035,55 @@ def estimate_for_frame(bundle: dict, X: pd.DataFrame, widen: float | None = None
 # Walk-forward issue-time layer: trailing recentering + trailing conformal
 # ---------------------------------------------------------------------------
 
-RECENTER_DAYS, RECENTER_MIN = 14, 7     # trailing mean of (P50 - actual)
+RECENTER_DAYS, RECENTER_MIN = 14, 7     # scalar-fallback trailing mean of (P50 - actual)
+RECENTER_H_DAYS, RECENTER_H_MIN = 28, 14  # per-hour recentering: window / min obs per hour
 TRAILCONF_DAYS, TRAILCONF_MIN = 30, 14  # trailing 80th-pct conformity band
+HE_ALL = pd.RangeIndex(1, 25, name="he")
+# Band blocks: the conformity distribution differs sharply between the solar
+# trough and the evening ramp (OOS coverage 59% at HE15 vs 80% overnight under
+# the single pooled w), so w is estimated per block rather than per hour to
+# keep ~7-9x more observations per estimate than a per-hour w would have.
+HOUR_BLOCK = {h: ("night" if h <= 7 else "solar" if h <= 16 else
+                  "ramp" if h <= 21 else "eve") for h in range(1, 25)}
 
 
-def _walk_forward_cw(T: date, horizon_days: int, days: list, e_daily: dict,
-                     eprime: dict, base_widen: float | None) -> tuple[float, float | None]:
-    """(c, w) for delivery day T issued at horizon k, strictly walk-forward:
-    only delivery days <= T - k (scored by the 10:00 PT issue moment)
-    contribute. c: mean error over the trailing RECENTER_DAYS scored days
-    (>= RECENTER_MIN required, else 0). w: 80th pct of pooled hourly E' over
-    the trailing TRAILCONF_DAYS days (>= TRAILCONF_MIN, else base_widen)."""
+def _walk_forward_cw(T: date, horizon_days: int, days: list, e_hour: dict,
+                     ep_hour: dict, base_widen: float | None
+                     ) -> tuple[pd.Series, pd.Series | None]:
+    """Per-PT-hour (c, w) Series (index HE 1..24) for delivery day T issued at
+    horizon k, strictly walk-forward: only delivery days <= T - k (scored by
+    the 10:00 PT issue moment) contribute.
+    c: per-hour mean error over the trailing RECENTER_H_DAYS days for hours
+    with >= RECENTER_H_MIN observations; hours short of that fall back to the
+    scalar RECENTER_DAYS-day mean (>= RECENTER_MIN days, else 0). The bias is
+    hour-shaped (solar trough under-forecast, evening over-forecast), which a
+    daily scalar cancels to ~0 by construction.
+    w: per-HOUR_BLOCK 80th pct of pooled hourly E' over the trailing
+    TRAILCONF_DAYS days (>= TRAILCONF_MIN days, else base_widen everywhere)."""
     cutoff = T - timedelta(days=horizon_days)
-    hist = [d for d in days if d <= cutoff and d in e_daily]
+    hist = [d for d in days if d <= cutoff and d in e_hour]
     last_c = hist[-RECENTER_DAYS:]
-    c = float(np.mean([e_daily[d] for d in last_c])) if len(last_c) >= RECENTER_MIN else 0.0
+    c0 = (float(np.mean([float(e_hour[d].mean()) for d in last_c]))
+          if len(last_c) >= RECENTER_MIN else 0.0)
+    c = pd.Series(c0, index=HE_ALL, dtype=float)
+    last_h = hist[-RECENTER_H_DAYS:]
+    if last_h:
+        eh = pd.concat([e_hour[d] for d in last_h])
+        g = eh.groupby(level=0).agg(["mean", "count"])
+        ok = g.index[g["count"] >= RECENTER_H_MIN]
+        c.loc[ok] = g.loc[ok, "mean"]
     last_w = hist[-TRAILCONF_DAYS:]
     if len(last_w) >= TRAILCONF_MIN:
-        w = float(np.quantile(np.concatenate([eprime[d] for d in last_w]), 0.80))
+        ep = pd.concat([ep_hour[d] for d in last_w])
+        blk = np.array([HOUR_BLOCK[h] for h in ep.index])
+        w = pd.Series(float(np.quantile(ep.to_numpy(), 0.80)), index=HE_ALL, dtype=float)
+        for b in set(blk):
+            hours = [h for h in HE_ALL if HOUR_BLOCK[h] == b]
+            w.loc[hours] = float(np.quantile(ep.to_numpy()[blk == b], 0.80))
+    elif base_widen is None:
+        w = None
     else:
-        w = base_widen
+        w = pd.Series(float(base_widen), index=HE_ALL, dtype=float)
     return c, w
 
 
@@ -1061,29 +1091,34 @@ def _walk_forward_state(raw: pd.DataFrame, y: pd.Series, horizon_days: int,
                         base_widen: float | None, recenter: bool = True):
     """Chronological per-delivery-day error state for the walk-forward layer.
 
-    For each delivery day D (with actuals) records the mean P50 error and the
-    hourly conformity scores E' computed with the recentering c that was in
-    force when D was issued - later issues consume exactly what a live system
-    would have logged."""
-    la_day = pd.Index(raw.index.tz_convert(LA_TZ).date)
+    For each delivery day D (with actuals) records the per-hour P50 errors and
+    the hourly conformity scores E' computed with the per-hour recentering c
+    that was in force when D was issued - later issues consume exactly what a
+    live system would have logged."""
+    la = raw.index.tz_convert(LA_TZ)
+    la_day = pd.Index(la.date)
+    la_he = pd.Index(la.hour + 1)
     days = sorted(set(la_day))
-    e_daily: dict = {}
-    eprime: dict = {}
+    zero = pd.Series(0.0, index=HE_ALL)
+    e_hour: dict = {}
+    ep_hour: dict = {}
     c_by_day: dict = {}
     w_by_day: dict = {}
     for T in days:
-        c, w = _walk_forward_cw(T, horizon_days, days, e_daily, eprime, base_widen)
+        c, w = _walk_forward_cw(T, horizon_days, days, e_hour, ep_hour, base_widen)
         if not recenter:
-            c = 0.0
+            c = zero
         m = la_day == T
+        he = la_he[m]
         p10 = raw.loc[m, "p10"].to_numpy()
         p50 = raw.loc[m, "p50"].to_numpy()
         p90 = raw.loc[m, "p90"].to_numpy()
         yy = y.loc[m].to_numpy()
+        cr = c.reindex(he).to_numpy()
         c_by_day[T], w_by_day[T] = c, w
-        e_daily[T] = float(np.mean(p50 - yy))
-        eprime[T] = np.maximum((p10 - c) - yy, yy - (p90 - c))
-    return days, e_daily, eprime, c_by_day, w_by_day
+        e_hour[T] = pd.Series(p50 - yy, index=he)
+        ep_hour[T] = pd.Series(np.maximum((p10 - cr) - yy, yy - (p90 - cr)), index=he)
+    return days, e_hour, ep_hour, c_by_day, w_by_day
 
 
 def apply_walk_forward(raw: pd.DataFrame, y: pd.Series, horizon_days: int,
@@ -1091,11 +1126,13 @@ def apply_walk_forward(raw: pd.DataFrame, y: pd.Series, horizon_days: int,
     """Recentred + trailing-conformal quantiles for a historical frame.
     raw must be UNwidened quantiles (estimate_for_frame(..., widen=0.0)).
     recenter=False keeps P50 untouched (naive engine: band only)."""
-    days, e_daily, eprime, c_by, w_by = _walk_forward_state(
+    days, e_hour, ep_hour, c_by, w_by = _walk_forward_state(
         raw, y, horizon_days, base_widen, recenter=recenter)
-    la_day = pd.Index(raw.index.tz_convert(LA_TZ).date)
-    c = np.array([c_by[d] for d in la_day])
-    w = np.array([w_by[d] for d in la_day])
+    la = raw.index.tz_convert(LA_TZ)
+    la_day = pd.Index(la.date)
+    la_he = pd.Index(la.hour + 1)
+    c = np.array([float(c_by[d][h]) for d, h in zip(la_day, la_he)])
+    w = np.array([float(w_by[d][h]) for d, h in zip(la_day, la_he)])
     p50 = raw["p50"].to_numpy() - c
     p10 = raw["p10"].to_numpy() - c - w
     p90 = raw["p90"].to_numpy() - c + w
@@ -1195,11 +1232,12 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
         print("[predict] WARNING: bundle trained on ERA5 hindsight weather; "
               "live skill will be below its validation metrics")
 
-    # Try the full-featured near bundle for D+1/D+2; otherwise (or if any
-    # near-only feature is unpublished for the target) fall back to the
-    # far-horizon bundle.
+    # Try the full-featured near bundle for D+1 only: the backtest certifies
+    # k=2 on the far bundle under the morning-of-issue convention, and an
+    # afternoon k=2 run must not silently ship a different (uncertified)
+    # near-bundle forecast recentered with k=1 error statistics.
     chosen, sel = None, None
-    if near is not None and days_ahead <= 2:
+    if near is not None and days_ahead <= 1:
         gas = ghg = load_fc = ren_fc = None
         if any(f in near["features"] for f in FUEL_FEATURES):
             gas = _refresh_source("fuel", "gas_socal_citygate", fetch_gas_prices, (),
@@ -1289,8 +1327,8 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
     # weeks from caches (strictly <= issue-day actuals; same rules as backtest).
     # The prevrun cache must be refreshed here — only `fetch` otherwise extends
     # it, and a frozen cache silently freezes c/w weeks in the past.
-    k_eff = 1 if chosen is near else max(days_ahead, 1)
-    c_t, w_t = 0.0, None
+    k_eff = max(days_ahead, 1)
+    c_t, w_t = None, None
     if _load_cache(data_dir / "weather_prevrun.csv") is not None:
         _refresh_source("prevrun weather", "weather_prevrun", fetch_weather_prevrun,
                         (), today_la - timedelta(days=70), today_la, data_dir)
@@ -1304,11 +1342,16 @@ def predict_date(bundles: dict, target: date, out_dir: Path, data_dir: Path) -> 
             print(f"[predict] WARNING: walk-forward layer STALE — last scored "
                   f"delivery day is {last_scored} for target {target}; shipping "
                   f"c=0 and the bundle band instead of a weeks-old correction")
-            c_t, w_t = 0.0, None
-    print(f"[predict] walk-forward layer at k={k_eff}: shift c={c_t:+.2f}, "
-          f"band w={'bundle' if w_t is None else f'{w_t:.2f}'} "
+            c_t, w_t = None, None
+    c_msg = "0" if c_t is None else f"mean {c_t.mean():+.2f} [{c_t.min():+.2f}..{c_t.max():+.2f}]"
+    w_msg = "bundle" if w_t is None else f"mean {w_t.mean():.2f} [{w_t.min():.2f}..{w_t.max():.2f}]"
+    print(f"[predict] walk-forward layer at k={k_eff}: per-hour shift c={c_msg}, "
+          f"per-block band w={w_msg} "
           f"({len(hist) // 24 if hist is not None else 0} trailing scored days)")
-    est = estimate_for_frame(chosen, sel, widen=w_t, shift=c_t)
+    he_sel = pd.Index(sel.index.tz_convert(LA_TZ).hour + 1)
+    shift = 0.0 if c_t is None else c_t.reindex(he_sel).to_numpy()
+    widen = None if w_t is None else w_t.reindex(he_sel).to_numpy()
+    est = estimate_for_frame(chosen, sel, widen=widen, shift=shift)
     gen = (f"{chosen.get('weather_source', 'era5')}"
            f"@{str(chosen.get('trained_at', 'unknown'))[:10]}+wf")
     return _emit_forecast(est, node, target, out_dir, gen)
@@ -1382,9 +1425,10 @@ def predict_naive(target: date, out_dir: Path, data_dir: Path, node: str) -> pd.
     _, w = _walk_forward_cw(target, k, st_days, st_e, st_ep, None)
     if w is None:
         raise SystemExit("naive engine: fewer than 14 trailing scored days for the band")
-    print(f"[predict] naive engine at k={k}: band w={w:.2f} "
-          f"({len(st_days)} trailing scored days)")
-    est = pd.DataFrame({"p10": nw_t - w, "p50": nw_t, "p90": nw_t + w}, index=idx_t)
+    print(f"[predict] naive engine at k={k}: per-block band w mean {w.mean():.2f} "
+          f"[{w.min():.2f}..{w.max():.2f}] ({len(st_days)} trailing scored days)")
+    w_arr = w.reindex(pd.Index(idx_t.tz_convert(LA_TZ).hour + 1)).to_numpy()
+    est = pd.DataFrame({"p10": nw_t - w_arr, "p50": nw_t, "p90": nw_t + w_arr}, index=idx_t)
     return _emit_forecast(est, node, target, out_dir, f"naive-weekly@{today_la}")
 
 
@@ -1598,7 +1642,9 @@ def selftest() -> None:
     st = _walk_forward_state(biased[keep], truth[keep], 2, 1.0)
     c_t, w_t = _walk_forward_cw(T_wf, 2, st[0], st[1], st[2], 1.0)
     dm = wf_days == T_wf
-    assert np.isclose(c_t, adj.loc[dm, "c"].iloc[0]) and np.isclose(w_t, adj.loc[dm, "w"].iloc[0]), \
+    he_dm = pd.Index(wf_idx.tz_convert(LA_TZ).hour + 1)[dm]
+    assert (np.allclose(c_t.reindex(he_dm).to_numpy(), adj.loc[dm, "c"].to_numpy())
+            and np.allclose(w_t.reindex(he_dm).to_numpy(), adj.loc[dm, "w"].to_numpy())), \
         "walk-forward truncation proof failed"
 
     far_wx_by_k = {k: select_issue_vintage(wx_prev, k) for k in FAR_TRAIN_HORIZONS}
@@ -2000,12 +2046,14 @@ def cmd_backtest(args) -> None:
             day_m = pd.Index(rows.index.tz_convert(LA_TZ).date) == T
             if not day_m.any():
                 continue
-            c_full = after.loc[day_m, "c"].iloc[0]
-            w_full = after.loc[day_m, "w"].iloc[0]
-            if not (np.isclose(c_t, c_full) and np.isclose(w_t, w_full)):
+            he_day = pd.Index(rows.index.tz_convert(LA_TZ).hour + 1)[day_m]
+            c_full = after.loc[day_m, "c"].to_numpy()
+            w_full = after.loc[day_m, "w"].to_numpy()
+            if not (np.allclose(c_t.reindex(he_day).to_numpy(), c_full)
+                    and np.allclose(w_t.reindex(he_day).to_numpy(), w_full)):
                 raise AssertionError(
                     f"walk-forward violation at k={k}, target {T}: truncated recomputation "
-                    f"(c={c_t:.3f}, w={w_t:.3f}) != full-run (c={c_full:.3f}, w={w_full:.3f})"
+                    f"of per-hour (c, w) differs from the full run"
                 )
 
         y = y_ser.to_numpy()
