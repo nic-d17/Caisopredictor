@@ -2,3 +2,5 @@
 __pycache__/
 *.pyc
 
+daily_loop.log
+daily_loop.launchd.err
