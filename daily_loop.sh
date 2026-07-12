@@ -5,7 +5,7 @@
 # 09:35 PT; launchd runs a missed slot at wake, and the window check below
 # keeps a late wake from issuing post-deadline.
 set -u
-cd /Users/nic/Desktop/Caisopredictor || exit 1
+cd "$(dirname "$0")" || exit 1
 PY=${PY:-.venv/bin/python}   # the GitHub workflow overrides with PY=python
 NODE=TH_SP15_GEN-APND
 LOG=daily_loop.log
