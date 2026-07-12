@@ -8,7 +8,7 @@ All $/MWh. Holdout = last 90 days unless stated. Coverage target: nominal 80% (P
 | | near bundle | far bundle |
 |---|---|---|
 | features | 39 (12 weather + 12 calendar + 6 price-lag + 2 fuel + 4 ISO + 3 outage) | 31 (12 weather + 12 calendar + 3 issue-price + horizon_days + 3 outage) |
-| horizons served | D+1, D+2 (when sources published) | D+2..D+7 (fallback + far) |
+| horizons served | D+1 only (k=2 near was uncertified; fixed 2026-07-12) | D+2..D+7 (fallback + far) |
 | weather (train) | seam(lead 1/2), prevrun era 2024-02→; histfcst splice 2023-04→2024-01 | seam(lead k/k+1) per horizon k=2..7, prevrun era |
 | weather (serve) | live forecast API (snapshot persisted per issue) | live forecast API |
 | seam rule | target-day UTC hours ≤16:00 → lead k, later → lead k+1; k=7 evenings ride lead 7 (waiver). 16:00 UTC provisional — see HORIZON_AUDIT.md | same |
@@ -16,8 +16,8 @@ All $/MWh. Holdout = last 90 days unless stated. Coverage target: nominal 80% (P
 | calibration | split-conformal: P10/P90 fit without last 90d of training; E = max(p10−y, y−p90); widen = 80th pct | same |
 | recency weights | 0.5^(age_days/180) | same |
 | leakage rule | every feature from data published before 10:00 PT on D−1 (bid deadline); enforced by `assert_day_ahead_safe` + `select_issue_vintage` tripwires | same, issue-relative |
-| issue-time layer | walk-forward recentering (trailing 14d mean error, ≥7 obs else 0) + trailing conformal (30d, ≥14 obs else bundle widen), live and in backtest/replay | same, per horizon |
-| engine routing | k=1 near model; k=2..7 per `routing.json` (model-far at k=2..5, naive engine at k=6..7 as of 2026-07-05) | |
+| issue-time layer | per-hour walk-forward recentering (28d per-hour mean, ≥14 obs/hour, scalar 14d/≥7 fallback) + per-block trailing conformal (30d, ≥14 days else bundle widen), live and in backtest/replay | same, per horizon |
+| engine routing | k=1 near model; k=2..7 per `routing.json` (model-far at every k as of 2026-07-12) | |
 | data | LMP/MCC + gas (SoCal Citygate FRSCE1/FRSDG1) + GHG + SLD_FCST 2DA + SLD_REN_FCST DAM + outage AM reports, all 2023-04→ (outages 1,189/1,192 days) | |
 
 ## Final ablation (seam weather, fresh conformal per row)
@@ -47,22 +47,22 @@ Permutation importance (full-model P50, ΔMAE when shuffled, top 8): net_load_fc
 
 Hindsight delta (old @ seam − old @ ERA5): **−0.08** MAE. Rationale note: both bundles are scored on seam inputs because that is what the near bundle trains on and what serve provides; the negative delta reflects that DAM prices clear on forecast information.
 
-## Horizon table with walk-forward recentering (OOS-90)
+## Horizon table with per-hour walk-forward recentering (120 days, 2026-03-14 → 07-11)
 
-`python caiso_dam_estimator.py backtest`
-Walk-forward layer: c = trailing-14-day mean(P50−actual), ≥7 obs else 0; band = trailing-30-day 80th-pct conformity, ≥14 obs else bundle widen; strictly issue-legal (truncation proofs pass at every horizon). naive_recent = same-PT-hour LMP at T−k; naive_weekly = at T−7.
+`python caiso_dam_estimator.py backtest` (upgraded 2026-07-12)
+Walk-forward layer, now per-PT-hour: c_h = trailing-28-day per-hour mean(P50−actual) where the hour has ≥14 obs, else the scalar 14-day mean (≥7 obs else 0); band w = per-hour-block (night HE1-7 / solar HE8-16 / ramp HE17-21 / eve HE22-24) trailing-30-day 80th-pct conformity, ≥14 days else bundle widen; strictly issue-legal (truncation proofs pass at every horizon). Motivation: the bias is hour-shaped and self-cancelling (solar −1.7, ramp +1.0, late eve +1.9 on the old OOS-90), so the old daily scalar corrected ~nothing of it. naive_recent = same-PT-hour LMP at T−k; naive_weekly = at T−7.
 
 | k | bundle | before MAE | before bias | before cover | after MAE | after bias | after cover | nRec | nWk | margin vs best_naive |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 1 | near | 4.14 | +1.53 | 79% | **4.02** | **+0.07** | 76% | 5.33 | 8.09 | +1.31 |
-| 2 | far | 7.74 | +4.28 | 78% | 6.71 | +0.81 | 76% | 7.39 | 8.09 | +0.67 |
-| 3 | far | 7.88 | +4.36 | 76% | 7.04 | +1.02 | 75% | 8.14 | 8.09 | +1.05 |
-| 4 | far | 8.08 | +4.67 | 74% | 7.12 | +1.23 | 74% | 8.56 | 8.09 | +0.98 |
-| 5 | far | 8.30 | +4.94 | 73% | 7.31 | +1.37 | 72% | 9.02 | 8.09 | +0.79 |
-| 6 | far | 8.71 | +5.19 | 73% | 7.88 | +1.58 | 69% | 8.77 | 8.13 | +0.25 |
-| 7 | far | 8.64 | +5.19 | 73% | 7.80 | +1.79 | 69% | 8.14 | 8.14 | +0.33 |
+| 1 | near | 4.15 | +1.45 | 79% | **3.89** | **+0.07** | 77% | 5.15 | 8.46 | +1.25 |
+| 2 | far | 7.90 | +4.59 | 78% | 5.85 | +1.30 | 78% | 7.21 | 8.46 | +1.35 |
+| 3 | far | 8.02 | +4.65 | 76% | 6.21 | +1.45 | 78% | 8.13 | 8.46 | +1.93 |
+| 4 | far | 8.27 | +4.98 | 74% | 6.51 | +1.67 | 78% | 8.70 | 8.46 | +1.95 |
+| 5 | far | 8.58 | +5.35 | 73% | 6.88 | +1.88 | 75% | 9.23 | 8.46 | +1.58 |
+| 6 | far | 8.89 | +5.60 | 72% | 7.35 | +2.01 | 72% | 9.20 | 8.49 | +1.15 |
+| 7 | far | 8.76 | +5.62 | 73% | 7.28 | +2.13 | 72% | 8.51 | 8.51 | +1.23 |
 
-Recentering collapsed far-k bias (+4.3…+5.2 → +0.8…+1.8; k=1 → +0.07) and reversed the prior round's naive verdict at k=2..5. The earlier mid-k margins vs naive_recent alone were partly a weekday-mismatch artifact: naive_weekly (8.09, weekday-matched) is the stronger naive at k≥3.
+vs the scalar layer on the prior window: k=1 4.02 → 3.89, and far horizons gained 0.4–0.9 MAE each (k=2 6.71 → 5.85) because the far bundle's bias is also hour-shaped. Margins over best_naive now clear the 0.3 routing bar at every k. (Window moved a week vs the earlier table — 120 days through 07-11 — so before-columns differ slightly from the old print.)
 
 ## Per-horizon engine routing (pre-registered rule, applied mechanically)
 
@@ -72,16 +72,16 @@ Rule: for k∈2..7 ship the recentered model iff margin ≥ 0.3 over best_naive 
 | k | engine | reason |
 |---|---|---|
 | 1 | model-near | fixed by rule |
-| 2 | model-far | margin +0.67, coverage 76% |
-| 3 | model-far | margin +1.05, coverage 75% |
-| 4 | model-far | margin +0.98, coverage 74% |
-| 5 | model-far | margin +0.79, coverage 72% |
-| 6 | **naive** | margin +0.25 < 0.3 |
-| 7 | **naive** | margin +0.33 but coverage 69% < 70% (naive-engine coverage 77%) |
+| 2 | model-far | margin +1.35, coverage 78% |
+| 3 | model-far | margin +1.93, coverage 78% |
+| 4 | model-far | margin +1.95, coverage 78% |
+| 5 | model-far | margin +1.58, coverage 75% |
+| 6 | model-far | margin +1.15, coverage 72% (was naive under the scalar layer) |
+| 7 | model-far | margin +1.23, coverage 72% (was naive under the scalar layer) |
 
-Known limitation (documented, not built): k=2 routes to the far bundle even though the 2DA load forecast and day-I gas are issue-legal there; a dedicated k=2 bundle is the obvious upgrade — and since the rule kept the model at k=2, it remains worthwhile.
+Live k=2 correctness fix (2026-07-12): predict previously let an afternoon k=2 run take the near bundle (uncertified — the backtest scores k=2 as far) and recentered it with k=1 error statistics (`k_eff = 1 if near`). Now the near bundle is gated to days_ahead ≤ 1 and `k_eff = days_ahead`, so live k=2 matches the certified configuration exactly. A dedicated k=2 bundle (2DA load forecast and day-I gas are issue-legal there) remains the obvious next upgrade.
 
-Gate status, stated plainly: recentered k=1 MAE 4.02 **fails the literal "within 0.05 of 4.13" band in the improving direction** (−0.11); |bias| 0.07 < 1 passes; walk-forward and masking spot-checks pass at every horizon.
+Gate status, stated plainly: recentered k=1 MAE 3.89 **fails the literal "within 0.05 of 4.13" band in the improving direction** (−0.24); |bias| 0.07 < 1 passes; walk-forward and masking spot-checks pass at every horizon. The frozen-constant gate is now two improvements stale and should be replaced with a naive-margin + bundle-relative check.
 
 ## Scorecard to date (live-issued only)
 
