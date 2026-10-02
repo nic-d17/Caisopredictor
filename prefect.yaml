@@ -1,0 +1,31 @@
+# Prefect Cloud deployment of the daily loop (flows.py). One-time setup and
+# redeploy commands are in README.md under "Scheduling".
+name: caisopredictor
+prefect-version: 3.8.7
+
+# The managed runner starts empty: clone the repo (data/ and models/ are
+# committed, so the clone is everything predict needs), then install deps.
+pull:
+  - prefect.deployments.steps.git_clone:
+      id: clone-step
+      repository: https://github.com/nic-d17/Caisopredictor.git
+      branch: main
+      access_token: "{{ prefect.blocks.secret.caiso-github-token }}"
+  - prefect.deployments.steps.pip_install_requirements:
+      directory: "{{ clone-step.directory }}"
+      requirements_file: requirements.txt
+
+deployments:
+  - name: daily
+    description: Score published days, then issue tomorrow's SP15 DAM forecast before the 10:00 PT bid deadline.
+    entrypoint: flows.py:caiso_daily_loop
+    work_pool:
+      name: caiso-managed
+    # 08:40 PT is after the outage AM report (~08:30 PT) and the 16:00 UTC
+    # weather seam the model trains on; 09:20 is a second attempt that skips
+    # if the first one issued. Local-time cron, so DST needs no arithmetic.
+    schedules:
+      - cron: "40 8 * * *"
+        timezone: America/Los_Angeles
+      - cron: "20 9 * * *"
+        timezone: America/Los_Angeles
