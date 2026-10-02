@@ -43,9 +43,31 @@ A natural daily eval loop: DAM prices for tomorrow publish around 1pm PT today, 
 4. Structure: per-hour models or a two-stage net-load-then-price model often beat one pooled model; a spike classifier layered on top helps the tails.
 5. `gridstatus` (pip) is a solid fallback client if OASIS gets fussy, and adds RT prices for DA/RT spread work.
 
+## Scheduling
+
+The daily loop (`daily_loop.py`) scores published forecast days, then issues tomorrow's forecast inside the 06:00-09:55 PT window. It exits non-zero if the window has opened and no forecast exists afterwards.
+
+- Primary: a Prefect Cloud deployment (`flows.py`, `prefect.yaml`) on a managed work pool, at 08:40 and 09:20 PT. The second run skips if the first issued.
+- Backup: GitHub Actions (`.github/workflows/daily.yml`). Its cron starts late, so it mostly scores and acts as the alarm: the run fails when the day's issue was missed.
+
+One-time Prefect setup, from the repo root:
+
+```bash
+pip install prefect
+prefect cloud login
+prefect work-pool create caiso-managed --type prefect:managed
+# fine-grained GitHub token for this repo with Contents read/write
+python -c "from prefect.blocks.system import Secret; import getpass; Secret(value=getpass.getpass('token: ')).save('caiso-github-token')"
+prefect --no-prompt deploy --all
+```
+
+Re-run the last command after changing `prefect.yaml`. Flow code is cloned from `main` on every run, so code changes only need a push. `prefect deployment run caiso-daily-loop/daily` starts a run by hand.
+
 ## Files
 
 - `caiso_dam_estimator.py` - everything: fetch, features, train, predict, selftest
+- `daily_loop.py`, `daily_loop.sh` - the daily score-and-issue loop and its shell entry point
+- `flows.py`, `prefect.yaml` - Prefect flow and deployment for the loop
 - `data/` - cached LMP and weather history (created on first fetch)
 - `models/` - trained model bundles (joblib)
 - `forecasts/` - prediction CSVs and charts

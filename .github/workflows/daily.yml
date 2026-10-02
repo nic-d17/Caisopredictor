@@ -2,9 +2,11 @@ name: daily-loop
 
 on:
   schedule:
-    # 16:10 UTC = 09:10 PDT / 08:10 PST — inside the 06:00–09:55 PT issue
-    # window year-round, and 30 min after the local launchd run so the two
-    # never race (this run pulls first and skips if the Mac already issued).
+    # Backup and dead-man alarm for the Prefect deployment (prefect.yaml),
+    # which issues at 08:40 PT. 16:10 UTC = 09:10 PDT / 08:10 PST, but GitHub
+    # starts scheduled runs minutes to hours late, so this usually lands after
+    # the window: it pulls, scores, and fails the run (GitHub emails the
+    # owner) if tomorrow's forecast was never issued.
     - cron: "10 16 * * *"
   workflow_dispatch:
 
