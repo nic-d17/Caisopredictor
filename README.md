@@ -1,8 +1,8 @@
 # CAISO SP15 day-ahead price forecaster and data platform
 
-A day-ahead price forecaster for the CAISO SP15 trading hub that issues a P10/P50/P90 curve every
-morning before the 10:00 PT bid deadline, in production, and the data platform built around it: a
-DuckDB warehouse that dbt builds from the committed files, three simulated books (virtual bids, a
+A day-ahead price forecaster for the CAISO SP15 trading hub that issues a P10/P50/P90 curve before
+the 10:00 PT bid deadline, in production, and the data platform built around it: a DuckDB
+warehouse that dbt builds from the committed files, three simulated books (virtual bids, a
 battery, hypothetical solar and wind) settled in SQL into one ledger and one daily PnL table, a
 renewable resource simulator, and Prefect and Flyte orchestration. Python 3.12 or 3.13 is required
 for every command below (the pinned wheels exist for no other version).
@@ -14,14 +14,14 @@ Headline rows of [`docs/results.md`](docs/results.md), each measured on a closed
 
 | what | value | baseline | window | days |
 |---|---|---|---|---|
-| Capture of perfect foresight, bess_sp15_100mw_4h model_p50 | 0.955 | yesterday's prices (naive recent): 0.949 | oos_all | 141 |
+| Capture of perfect foresight, bess_sp15_100mw_4h model_p50 | 0.939 | yesterday's prices (naive recent): 0.944 | oos_pristine | 43 |
 | Capture of perfect foresight, bess_sp15_100mw_4h model_p50 | 0.959 | yesterday's prices (naive recent): 0.965 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
-| Net PnL per kW-year, bess_sp15_100mw_4h perfect_foresight | 46.25 $/kW-yr | yesterday's prices (naive recent): 44.07 $/kW-yr | cy2025 | 363 of 365 |
+| Flat premium, band_fade_k100 replay gross | -$109 |  | oos_all | 141 |
+| Hour-shape term, band_fade_k100 replay gross | -$165 |  | oos_all | 141 |
 | Selection, band_fade_k100 replay gross | $168 | a four-week price band (naive band fade): -$722 | oos_all | 141 |
 | t-statistic of daily selection, band_fade_k100 replay gross | t = 0.33 | a four-week price band (naive band fade): t = -0.42 | oos_all | 141 |
 | Selection, band_fade_k100 live gross | $731 | a four-week price band (naive band fade): -$1,279 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | t-statistic of daily selection, band_fade_k100 live gross | t = 1.59 | a four-week price band (naive band fade): t = -0.58 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
-| Capacity factor, solar_mojave_100mw curtail_negative 2025 | 0.335 |  | cy2025 | 365 |
 | Shape value factor, solar_mojave_100mw curtail_negative 2025 | 0.422 |  | cy2025 | 365 |
 | Realized price per potential MWh, solar_mojave_100mw curtail_negative 2025 | 16.71 $/MWh | flat day-ahead price: 32.22 $/MWh | cy2025 | 365 |
 | Revenue per MW-year, solar_mojave_100mw curtail_negative 2025 | 49,094 $/MW-yr |  | cy2025 | 365 |
@@ -29,39 +29,51 @@ Headline rows of [`docs/results.md`](docs/results.md), each measured on a closed
 | P10-P90 band coverage, live k1 | 0.714 |  | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | MAE of the P50, replay k1 | 4.21 $/MWh | same hour on the issue day (naive recent): 4.75 $/MWh | oos_pristine | 43 |
 
-Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 56 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `8ef01346db34ed1cebc7b6743e8aeedd952f5506`).
+Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 55 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `8ef01346db34ed1cebc7b6743e8aeedd952f5506`).
 <!-- results:end -->
 
 Every row above is a row of `marts.rpt_published_metrics`, measured on a closed evaluation window
-from the `evaluation_windows` seed; the full table is [`docs/results.md`](docs/results.md). A
-position-day moves `pending -> provisional -> settled` as its prices are published and confirmed;
-every day of a closed window is `settled`, and the platform refresh that advances a day is a
-daily batch.
+from the `evaluation_windows` seed; the full table is [`docs/results.md`](docs/results.md). The
+windows: `cy*` are calendar years of price history; `oos_*` are out-of-sample replay windows,
+forecasts reconstructed from archived inputs through the forecaster's own CLI, of which
+`oos_all` is every replay day and `oos_pristine` the part no model or layer decision has seen;
+`live_2026q3` is the production record. A position-day moves `pending -> provisional -> settled`
+as its prices are published and confirmed; every day of a closed window is `settled`, and the
+platform refresh that advances a day is a daily batch.
 
 **Storage.** The battery book is where the dollars are and where the forecast matters least: the
 forecast-driven schedule captures most of what perfect foresight earns, but so does the same
-schedule run on yesterday's prices (the baseline column), and on the live window yesterday's
-prices capture more. Day-ahead-only arbitrage for a four-hour battery rides the daily price shape,
-which is stable; the battery here commits a self-schedule on a point forecast, where a real
-resource bids economically. The per-kW-year row is the perfect-foresight ceiling on a full
-calendar year, next to yesterday's prices on the same days.
+schedule run on yesterday's prices (the baseline column), and on both rows yesterday's prices
+capture more. That holds on every replay window after the training date and on the live window
+([`docs/results.md`](docs/results.md)); the forecast's replay advantage is confined to
+`oos_selection`, the window that selected the model, and to `oos_all`, which contains it.
+Day-ahead-only arbitrage for a four-hour battery rides the daily price shape, which is stable;
+the battery here commits a self-schedule on a point forecast, where a real resource bids
+economically. The dollar scale of the book (net PnL per MW-day by window and per kW-year on the
+two full calendar years, for every strategy including the perfect-foresight ceiling) is on
+`docs/results.md`.
 
 **Trading.** The virtual-bid book is a mechanism demonstration on the replay and live days the
-table shows, 1 MW paper positions at the hub before fees and uplift. The headline is selection
-(gross PnL minus the unconditional day-ahead premium and the hour-shape term) with its daily
-t-statistic, read against the same bid rule on a naive four-week price band. The t-statistics are
-small on both windows: the selection result is a null, which is what a day-ahead price forecast
-that is not a spread forecast should give. Nothing is annualised or scaled by MW.
+table shows, 1 MW paper positions at the hub before fees and uplift. The rule: every hour, 1 MW
+of virtual supply offered at the forecast P90 and 1 MW of virtual demand bid at the P10; `k`
+scales both limits between the P50 and the band edges (`k100` is the full band, the book of
+record; `k050` and `k000` are sensitivities), and the naive band is the empirical P10/P90 of the
+same hour over the trailing four weeks. The headline is selection (gross PnL minus the
+unconditional day-ahead premium and the hour-shape term) with its daily t-statistic, read
+against the same bid rule on the naive band; the flat premium and hour-shape rows next to it are
+the two terms taken out, so the three `oos_all` rows sum to gross PnL. Both t-statistics are
+below 2: the selection result is a null, which is what a day-ahead price forecast that is not a
+spread forecast should give. Nothing is annualised or scaled by MW.
 
 **Supply.** Hub-priced, day-ahead-settled simulated plants on full calendar years only. The shape
 value factor belongs to the resource's shape (the same for both strategies); the realized price per
 potential MWh is the strategy's figure, next to the flat day-ahead price.
 
 **Forecast skill.** The live record is 16 pre-deadline issues inside `live_2026q3`, with long gaps
-(the row shows its real span); nothing after the window's end is quoted. The pristine replay window
-is the one no model or layer decision has seen. The P50 beats yesterday's price at horizon 1; on
-the horizon curve in `docs/results.md` the far bundle loses to yesterday's price at every horizon
-from 2 to 7. The platform line counts dbt data tests, not the pytest tiers.
+(the row shows its real span); nothing after the window's end is quoted. The P50 beats yesterday's
+price at horizon 1 on the live and the pristine replay rows; on the horizon curve in
+`docs/results.md` the far bundle loses to yesterday's price at every horizon from 2 to 7. The
+platform line counts dbt data tests, not the pytest tiers.
 
 ## Architecture
 
@@ -204,10 +216,13 @@ python -m caiso_platform simulate --type solar --mw 100 --site mojave
 
 It simulates the plant from the committed weather (DNI/DHI and HRRR 80 m wind, SP15 sites),
 builds the supply reports into its own DuckDB file, and prints one row per strategy and calendar
-year (capacity factor, shape value factor, realized price per potential MWh, revenue per MW-year,
-share of energy in negative-price hours, partial years flagged) plus the shape-validation row per
-full year (correlation with the SP15 fleet forecast). The results block quotes exactly those rows
-for the portfolio resource at Mojave. [`docs/simulator.md`](docs/simulator.md).
+year (capacity factor, flat and capture price, the shape value factor and its realized form,
+curtailed and negative-price shares, revenue and revenue per MW-year, partial years flagged) plus
+the shape-validation row per full year (correlation with the SP15 fleet forecast). The supply
+headlines in the results block are the Mojave 2025 `curtail_negative` row of
+`rpt_supply_resource_yearly`, the table this command builds and `make report` publishes; the
+realized price per potential MWh is that row's `realized_price_usd_per_potential_mwh`, the
+realized value factor times the flat price in the printout. [`docs/simulator.md`](docs/simulator.md).
 
 ## Ingest and orchestration
 
@@ -241,8 +256,8 @@ request push, about half an hour of Actions minutes each time and more on a push
 planning figure until a run has been measured; the daily backup-and-alarm workflow draws on the
 same monthly allowance, so a month that runs out of minutes turns the alarm off with no signal in
 the repository ([`docs/operations.md`](docs/operations.md)). Hygiene decisions, stated as
-decisions: no installable package (both packages are plain directories at the root; Prefect reads
-a `pyproject.toml` from its working directory), no type checker, no SQL linter, no pre-commit;
+decisions: no installable package (the platform package is a plain directory at the root; Prefect
+reads a `pyproject.toml` from its working directory), no type checker, no SQL linter, no pre-commit;
 `requirements.txt` is unpinned; the exact versions the models were validated with are in
 `constraints.txt`. The reasons: [`docs/decisions.md`](docs/decisions.md).
 
@@ -258,15 +273,16 @@ deliver their day-ahead schedule: no real-time deviations, ancillary services, r
 capacity revenue; the battery resets its state of charge daily, commits a self-schedule on a point
 forecast, and can charge and discharge in the same hour at deeply negative prices. Real-time
 prices are re-fetched until final and flagged provisional until then; day-ahead prices are a first
-fetch the legacy cache never revises. Samples are small (the replay days, of which the first
-window selected the model; the live days with gaps), with a market redesign on 2026-05-01 and a
-change of load and renewable forecast vintage on 2026-07-06 inside them: no annualising of
-forecast-driven windows, no scaling by MW. Replay is a reconstruction from archived inputs whose
-publication times are assumed. The platform refresh is a daily batch. The forecaster's nine input
-caches are written by the forecast loop and cannot be repaired or re-fetched by the platform.
-There is no energy-sales book: the repository has no customer load. Plant physics are simplified,
-one weather grid point per plant, curtailment with perfect foresight; the "history" weather cache
-is the archive's best-match model, not ERA5. [`docs/limitations.md`](docs/limitations.md).
+fetch the legacy cache never revises. Samples are small (`oos_all`, of which `oos_selection`
+chose the model; `live_2026q3`, with gaps; day counts in the results block), with a market
+redesign on 2026-05-01 and a change of load and renewable forecast vintage on 2026-07-06 inside
+them: no annualising of forecast-driven windows, no scaling by MW. Replay is a reconstruction
+from archived inputs whose publication times are assumed. The platform refresh is a daily batch.
+The forecaster's nine input caches are written by the forecast loop and cannot be repaired or
+re-fetched by the platform. There is no energy-sales book: the repository has no customer load.
+Plant physics are simplified, one weather grid point per plant, curtailment with perfect
+foresight; the "history" weather cache is the archive's best-match model, not ERA5.
+[`docs/limitations.md`](docs/limitations.md).
 
 ## Scheduling
 
