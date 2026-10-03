@@ -379,11 +379,11 @@ code is correct with one container per task: `fetch_fmm_window(start, end, as_of
 throttle, since local execution runs every task body in one process; on a cluster each task is
 its own container and the spacing between tasks is the platform's to enforce; intervals the
 parser quarantines are counted and dropped, the core's halving, quarantine landing and
-known-gap record are not reproduced, and a day they leave short fails the audit; cached,
-because its inputs decide its output: `as_of` is a constant for a window that closed more than
-`rt_final_after_days` before `today`, so a closed window is memoised, and today's date for a
-younger one, so provisional data never is), `upsert_fmm(base, parts, fetched_at) ->
-FlyteDirectory` (a copy of the whole `fmm_lmp`
+known-gap record are not reproduced, and a day they leave short fails the audit when it lies
+in the file's trailing 45 days; cached, because its inputs decide its output: `as_of` is a
+constant for a window that closed more than `rt_final_after_days` before `today`, so a closed
+window is memoised, and today's date for a younger one, so provisional data never is),
+`upsert_fmm(base, parts, fetched_at) -> FlyteDirectory` (a copy of the whole `fmm_lmp`
 directory with every part upserted through `fmm.upsert_rows`), `check_fmm(raw) -> list[str]`
 (`check_one` on a lake assembled from the artefact, `known_gaps.csv` read from the parent of the
 node directory, so a known short day is a warning here too), `build_warehouse(raw, problems) ->

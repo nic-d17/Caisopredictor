@@ -90,8 +90,8 @@ def fetch_fmm_window(start: date, end: date, as_of: date) -> FlyteFile:
     the chunks of `ingest_one`; on a cluster each task is its own container and the spacing
     between tasks is the platform's to enforce. Intervals the parser quarantines are counted
     and dropped here (the core's per-chunk halving, quarantine landing and known-gap record are
-    not reproduced; a day they leave short fails the audit). `as_of` is part of the cache key
-    and nothing else."""
+    not reproduced; a day they leave short fails the audit when it lies in the file's trailing
+    45 days). `as_of` is part of the cache key and nothing else."""
     core.THROTTLE.wait()
     try:
         rows = fmm.fetch_window(start, end)
