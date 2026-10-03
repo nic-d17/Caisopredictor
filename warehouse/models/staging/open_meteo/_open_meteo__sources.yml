@@ -1,0 +1,30 @@
+version: 2
+sources:
+  - name: open_meteo
+    description: >
+      Open-Meteo weather committed under data/ by the production forecast loop, read in place.
+      One modelled table: the previous-runs archive the forecaster trains and serves on, 385
+      value columns named `<variable>_previous_day<N>__<site>` for five variables, seven leads
+      and eleven sites, keyed by the UTC valid hour. Radiation is labelled at the END of its
+      averaging hour, as received.
+      Documented but not modelled: `weather_history.csv` (ERA5 reanalysis, hindsight weather
+      the production model never sees), `weather_histfcst.csv` (the archived operational
+      forecast used only as a training splice) and `data/wx_snapshots/` (the live frames each
+      issue fetched; several targets have more than one and the files are read by nothing in
+      this project).
+      No freshness block: the file is written by the forecast loop, not by this project, and
+      lags by construction.
+    config:
+      meta:
+        formatter: oldstyle
+    tables:
+      - name: weather_prevrun
+        description: >
+          data/weather_prevrun.csv, 2024-02-01 onward. `sample_size=-1` makes DuckDB type every
+          column from the whole file; the staging model casts all value columns to double before
+          unpivoting because integer-looking and decimal columns are mixed.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('data_dir') }}/weather_prevrun.csv', header=true, sample_size=-1, types={'ts_utc': 'TIMESTAMPTZ'})"
+        columns:
+          - {name: ts_utc, description: "Valid hour, UTC."}

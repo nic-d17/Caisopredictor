@@ -24,6 +24,7 @@ models:
           name: fct_forecast_hourly_live_rows_are_horizon_1_with_provenance
           arguments:
             expression: "horizon_days = 1 and issued_at_utc is not null and model_gen is not null and not in_sample and is_complete_day"
+          config:
             where: "forecast_source = 'live'"
     columns:
       - name: forecast_source
@@ -77,6 +78,7 @@ models:
           name: fct_forecast_error_hourly_eligible_rows_have_a_price
           arguments:
             expression: "actual_usd_mwh is not null and error_usd_mwh = p50 - actual_usd_mwh"
+          config:
             where: "is_skill_eligible"
     columns:
       - name: forecast_source
