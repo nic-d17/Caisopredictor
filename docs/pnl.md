@@ -121,7 +121,7 @@ ledger prices every hour that has a day-ahead price and `rpt_supply_resource_yea
 (`docs/simulator.md`) sums the same hours, the cache's partial first day (2023-03-31, seven
 priced hours: the history starts at UTC midnight) and, after an afternoon fetch, its partial
 last day included; the daily table carries complete days only. On a calendar year that holds
-such a day the yearly report therefore exceeds the sum of the daily table's supply rows by
+such a day the yearly report therefore equals the sum of the daily table's supply rows plus
 exactly that part-day's revenue, and `pnl__supply_yearly_equals_daily_plus_partial_days` holds
 the two marts to that relation on every build; on a year whose cache days are all whole (2024,
 2025) the two agree outright. Partial years are flagged in the yearly report and never featured,
