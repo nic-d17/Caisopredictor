@@ -1,0 +1,80 @@
+version: 2
+models:
+  - name: stg_open_meteo__weather_prevrun
+    description: >
+      Forecast-vintage weather in long form: one row per valid hour, site and lead (1 to 7
+      days), the five variables as columns. Materialised as a table. Value ranges warn; the
+      two known upstream defects of the archive (cloud cover of -1 or 101, and 319 null cloud
+      cover cells at lead 7 in April 2026) are held at their profiled count on the profiled
+      range and warn on newer rows.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [ts_utc, site, lead_days]
+    columns:
+      - name: ts_utc
+        description: Valid hour, UTC. Radiation is the mean over the hour ENDING here.
+        data_tests: [not_null]
+      - name: site
+        description: Site name from the column header; one of the eleven forecaster sites.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('weather_sites'), field: site}
+      - name: lead_days
+        description: Forecast lead in days (`previous_dayN`), 1 to 7.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [1, 2, 3, 4, 5, 6, 7]}
+      - name: temperature_c
+        description: 2 m air temperature, degrees Celsius.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: -30, max_value: 55}
+              config: {severity: warn}
+      - name: relative_humidity_pct
+        description: 2 m relative humidity, percent.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+              config: {severity: warn}
+      - name: shortwave_radiation_wm2
+        description: Global horizontal irradiance averaged over the hour ending at ts_utc, W/m2.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 1400}
+              config: {severity: warn}
+      - name: wind_speed_10m_ms
+        description: 10 m wind speed, m/s.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 50}
+              config: {severity: warn}
+      - name: cloud_cover_pct
+        description: Total cloud cover, percent. The archive holds -1 and 101 on some lead 2-5 cells, and nulls at lead 7 for 29 hours in April 2026; both are upstream artefacts, kept as received.
+        data_tests:
+          - dbt_utils.accepted_range:
+              name: stg_open_meteo__weather_prevrun_cloud_cover_range_profiled
+              arguments: {min_value: 0, max_value: 100}
+              config:
+                where: "ts_utc < timestamptz '2026-08-26 00:00:00+00'"
+                warn_if: ">0"
+                error_if: ">447"
+          - dbt_utils.accepted_range:
+              name: stg_open_meteo__weather_prevrun_cloud_cover_range_recent
+              arguments: {min_value: 0, max_value: 100}
+              config:
+                where: "ts_utc >= timestamptz '2026-08-26 00:00:00+00'"
+                severity: warn
+          - not_null:
+              name: stg_open_meteo__weather_prevrun_cloud_cover_not_null_profiled
+              config:
+                where: "ts_utc < timestamptz '2026-08-26 00:00:00+00'"
+                warn_if: ">0"
+                error_if: ">319"
+          - not_null:
+              name: stg_open_meteo__weather_prevrun_cloud_cover_not_null_recent
+              config:
+                where: "ts_utc >= timestamptz '2026-08-26 00:00:00+00'"
+                severity: warn

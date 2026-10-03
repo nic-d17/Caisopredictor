@@ -1,0 +1,94 @@
+version: 2
+sources:
+  - name: forecaster
+    description: >
+      The forecast family, landed as typed Parquet under lake/derived/forecasts by
+      `python -m caiso_platform facts forecasts` (part of `make warehouse`). The committed files
+      (forecasts/dam_*.csv, scorecard.csv, reissues.csv) and the replay output key rows by
+      Pacific date and he_pt and carry no UTC stamp; the landing step adds `hour_seq` and
+      `ts_utc` by row position inside the Pacific day, which a CSV read cannot do (DuckDB exposes
+      no row number and maps both 01:00 rows of the fall-back day to the same instant).
+      Rows the position rule cannot resolve (a partial 25-hour day) land with a null `ts_utc`
+      and are counted by a warn test.
+      Documented but not modelled: the committed forecasts/replay_*.csv (written before the
+      walk-forward layer existed; they do not reproduce and are superseded by the replay this
+      build runs), and the PNG plots next to every forecast file.
+    config:
+      meta:
+        formatter: oldstyle
+    tables:
+      - name: issued_forecasts
+        description: >
+          One row per line of every issued forecast file, in file order. The two oldest files
+          predate issue provenance and carry null `issued_at_utc` and `model_gen`.
+        config:
+          meta:
+            external_location: "read_parquet('{{ var('derived_dir') }}/forecasts/issued_forecasts.parquet')"
+        columns:
+          - {name: file_name, description: "Forecast file name; `.reissue-<stamp>Z` marks a run that found a pre-deadline file in place."}
+          - {name: node, description: '{{ doc("node") }}'}
+          - {name: target_date, description: "Pacific delivery date, from the file name."}
+          - {name: is_reissue_file, description: "True for `.reissue-` files: a later run that did not overwrite the pre-deadline file."}
+          - {name: row_in_file, description: "1-based position in the file."}
+          - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+          - {name: ts_utc, description: '{{ doc("ts_utc") }}'}
+          - {name: interval_start_pt, description: "The file's own naive Pacific wall-clock label (YYYY-MM-DD HH:MM); ambiguous on the fall-back day, kept for traceability only."}
+          - {name: he_pt, description: '{{ doc("he_pt") }}'}
+          - {name: p10, description: '{{ doc("p10") }}'}
+          - {name: p50, description: '{{ doc("p50") }}'}
+          - {name: p90, description: '{{ doc("p90") }}'}
+          - {name: issued_at_utc, description: "Wall clock at emit, repeated on every row; null in files written before provenance was recorded."}
+          - {name: model_gen, description: "Engine and training-date tag, for example fcst@2026-07-06+wf; null in legacy files."}
+          - {name: n_rows_in_file, description: "Rows in the file."}
+          - {name: expected_hours, description: "Hours of the Pacific target date: 23, 24 or 25."}
+      - name: scored_forecasts
+        description: >
+          scorecard.csv (forecasts scored as live) and reissues.csv (post-deadline issues kept
+          for comparison) stacked; `score_table` says which. Both snapshot the forecast values at
+          evaluation time, so they are the record of what was scored even where a file was
+          rewritten later.
+        config:
+          meta:
+            external_location: "read_parquet('{{ var('derived_dir') }}/forecasts/scored_forecasts.parquet')"
+        columns:
+          - {name: score_table, description: "scorecard or reissues."}
+          - {name: target_date, description: "Pacific delivery date."}
+          - {name: node, description: '{{ doc("node") }}'}
+          - {name: model_gen, description: "The forecast file's tag at scoring time; `untagged` for files without provenance."}
+          - {name: row_in_day, description: "1-based position inside the (date, node, model_gen) block."}
+          - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+          - {name: ts_utc, description: '{{ doc("ts_utc") }}'}
+          - {name: he_pt, description: '{{ doc("he_pt") }}'}
+          - {name: p10, description: '{{ doc("p10") }}'}
+          - {name: p50, description: '{{ doc("p50") }}'}
+          - {name: p90, description: '{{ doc("p90") }}'}
+          - {name: actual, description: "Day-ahead LMP the forecaster aligned positionally when it scored the day, $/MWh."}
+      - name: replay_forecasts
+        description: >
+          The replay this build runs (`python -m caiso_platform facts replay`): the forecaster's
+          own `replay` command for horizons 1 to 7 from the pinned start 2026-03-01 to the last
+          priced day, with the seam-vintage weather of each horizon. A day can be partial where
+          the forecaster dropped hours with missing features; `is_complete_day` flags it.
+        config:
+          meta:
+            external_location: "read_parquet('{{ var('derived_dir') }}/forecasts/replay_forecasts.parquet')"
+        columns:
+          - {name: file_name, description: "replay_k<k>_<start>_<end>.csv under lake/derived/replay."}
+          - {name: horizon_days, description: '{{ doc("horizon_days") }}'}
+          - {name: node, description: '{{ doc("node") }}'}
+          - {name: target_date, description: "Pacific delivery date."}
+          - {name: row_in_day, description: "1-based position inside the day's block."}
+          - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+          - {name: ts_utc, description: '{{ doc("ts_utc") }}'}
+          - {name: he_pt, description: '{{ doc("he_pt") }}'}
+          - {name: p10, description: '{{ doc("p10") }}'}
+          - {name: p50, description: '{{ doc("p50") }}'}
+          - {name: p90, description: '{{ doc("p90") }}'}
+          - {name: p50_before, description: "P50 before the walk-forward recentering, $/MWh."}
+          - {name: actual, description: "Day-ahead LMP of the hour, $/MWh."}
+          - {name: naive_recent, description: "Same Pacific clock hour on the issue day (target minus horizon), $/MWh: the forecaster's `lag_recent`."}
+          - {name: naive_weekly, description: "Same Pacific clock hour seven days earlier, $/MWh."}
+          - {name: in_sample, description: "True when the day is on or before the bundle's train_end: the P50 was trained on it."}
+          - {name: n_rows_in_day, description: "Rows the file holds for the day."}
+          - {name: expected_hours, description: "Hours of the Pacific target date: 23, 24 or 25."}
+          - {name: is_complete_day, description: "n_rows_in_day = expected_hours."}

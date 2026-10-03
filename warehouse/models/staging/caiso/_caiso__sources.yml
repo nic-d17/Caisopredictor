@@ -4,6 +4,13 @@ sources:
     description: >
       CAISO extracts committed under data/ by the production forecast loop (the repo is its state
       store). Read in place at build time; never copied. ts_utc is the interval START in UTC.
+      The caches are rewritten whole on every refresh but only ever grow: the trailing partial
+      UTC day is re-requested, older rows are never revised, so later price corrections are not
+      picked up. The first and last Pacific day of every hourly cache are partial because
+      requests end at UTC midnight.
+      Documented but not modelled: `data/lmp_TH_SP15_GEN-APND.csv.pre-mcc.bak`, the price cache
+      as it was before the congestion component was added (every one of its rows equals the
+      current file's `lmp`; nothing reads it).
     config:
       meta:
         formatter: oldstyle
@@ -17,26 +24,43 @@ sources:
         config:
           meta:
             external_location: "read_csv('{{ var('data_dir') }}/lmp_{{ var('node') }}.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'lmp': 'DOUBLE', 'mcc': 'DOUBLE'})"
+        columns:
+          - {name: ts_utc, description: "INTERVALSTARTTIME_GMT: start of the delivery hour, UTC."}
+          - {name: lmp, description: "Total LMP, $/MWh (LMP_TYPE = LMP)."}
+          - {name: mcc, description: "Marginal congestion component, $/MWh (LMP_TYPE = MCC)."}
       - name: load_forecast_2da
         description: OASIS SLD_FCST, market_run_id=2DA, CAISO-wide (TAC area CA ISO-TAC) load forecast.
         config:
           meta:
             external_location: "read_csv('{{ var('data_dir') }}/load_fc_2da.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'load_fc': 'DOUBLE'})"
+        columns:
+          - {name: ts_utc, description: "Start of the forecast hour, UTC."}
+          - {name: load_fc, description: "Forecast CAISO-wide demand, MW."}
       - name: renewable_forecast_dam
         description: OASIS SLD_REN_FCST, market_run_id=DAM, SP15 solar and wind forecast.
         config:
           meta:
             external_location: "read_csv('{{ var('data_dir') }}/ren_fc_dam_SP15.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'solar_fc': 'DOUBLE', 'wind_fc': 'DOUBLE'})"
+        columns:
+          - {name: ts_utc, description: "Start of the forecast hour, UTC."}
+          - {name: solar_fc, description: "SP15 solar forecast, MW."}
+          - {name: wind_fc, description: "SP15 wind forecast, MW."}
       - name: gas_index
         description: OASIS PRC_FUEL, mean of fuel regions FRSCE1 and FRSDG1; hourly rows carrying one value per Pacific day.
         config:
           meta:
             external_location: "read_csv('{{ var('data_dir') }}/gas_socal_citygate.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'gas': 'DOUBLE'})"
+        columns:
+          - {name: ts_utc, description: "Hour start, UTC."}
+          - {name: gas, description: "Gas price index, $/MMBtu; the mean of two regions, so some values carry float noise in the last digit."}
       - name: ghg_allowance
         description: OASIS PRC_GHG_ALLOWANCE; one row per Pacific day stamped at Pacific midnight.
         config:
           meta:
             external_location: "read_csv('{{ var('data_dir') }}/ghg_allowance.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'ghg': 'DOUBLE'})"
+        columns:
+          - {name: ts_utc, description: "Pacific midnight of the day, as a UTC instant (07:00 or 08:00 UTC)."}
+          - {name: ghg, description: "GHG allowance price index, $ per allowance."}
       - name: outages_daily
         description: >
           caiso.com Curtailed and Non-Operational Generators AM report, BA = CISO. ts_utc is the
@@ -44,3 +68,7 @@ sources:
         config:
           meta:
             external_location: "read_csv('{{ var('data_dir') }}/outages_daily.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'outage_mw': 'DOUBLE', 'outage_forced_mw': 'DOUBLE'})"
+        columns:
+          - {name: ts_utc, description: "The report date at 00:00 UTC: a calendar date in a timestamp column."}
+          - {name: outage_mw, description: "Curtailed capacity summed over the CISO rows of the report, MW."}
+          - {name: outage_forced_mw, description: "The same for rows whose outage type contains FORCED, MW."}

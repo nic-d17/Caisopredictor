@@ -1,0 +1,190 @@
+version: 2
+models:
+  - name: stg_forecaster__issued_forecasts
+    description: >
+      Every row of every issued forecast file with its UTC key. One file per delivery day in
+      production, plus `.reissue-` files when a run found a pre-deadline file in place. Which
+      files count as live positions is decided in `int_forecasts__issues`.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [file_name, row_in_file]
+      - dbt_utils.expression_is_true:
+          name: stg_forecaster__issued_forecasts_band_ordered
+          arguments:
+            expression: "p10 <= p50 and p50 <= p90"
+      - dbt_utils.expression_is_true:
+          name: stg_forecaster__issued_forecasts_rows_match_hours
+          description: A file with more or fewer rows than its Pacific day has hours is landed and flagged, not refused.
+          arguments:
+            expression: "n_rows_in_file = expected_hours"
+          config: {severity: warn}
+    columns:
+      - name: file_name
+        description: Forecast file name, unique per issue.
+        data_tests: [not_null]
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: target_date
+        description: Pacific delivery date, from the file name.
+        data_tests: [not_null]
+      - name: is_reissue_file
+        description: True for `.reissue-` files, written when a pre-deadline file already existed.
+        data_tests: [not_null]
+      - name: row_in_file
+        description: 1-based position in the file; with `file_name` the key.
+        data_tests: [not_null]
+      - name: hour_seq
+        description: '{{ doc("hour_seq") }} Null where the position rule could not resolve the row.'
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }} Null where the position rule could not resolve the row (counted by a warn test).'
+      - name: interval_start_pt
+        description: The file's naive Pacific label, for traceability only.
+      - name: he_pt
+        description: '{{ doc("he_pt") }}'
+        data_tests: [not_null]
+      - name: p10
+        description: '{{ doc("p10") }}'
+        data_tests: [not_null]
+      - name: p50
+        description: '{{ doc("p50") }}'
+        data_tests: [not_null]
+      - name: p90
+        description: '{{ doc("p90") }}'
+        data_tests: [not_null]
+      - name: issued_at_utc
+        description: Issue instant, repeated on every row of the file; null in the two legacy files.
+      - name: model_gen
+        description: Engine and training-date tag; null in the two legacy files.
+      - name: n_rows_in_file
+        description: Rows in the file.
+        data_tests: [not_null]
+      - name: expected_hours
+        description: Hours of the target date (23, 24 or 25).
+        data_tests:
+          - accepted_values:
+              arguments: {values: [23, 24, 25]}
+
+  - name: stg_forecaster__scored_forecasts
+    description: >
+      What the forecaster scored, as it scored it: scorecard.csv rows (live issues and the
+      legacy untagged files) and reissues.csv rows (post-deadline issues), with the UTC key.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [score_table, target_date, node, model_gen, row_in_day]
+      - dbt_utils.expression_is_true:
+          name: stg_forecaster__scored_forecasts_band_ordered
+          arguments:
+            expression: "p10 <= p50 and p50 <= p90"
+    columns:
+      - name: score_table
+        description: scorecard or reissues.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [scorecard, reissues]}
+      - name: target_date
+        description: Pacific delivery date.
+        data_tests: [not_null]
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: model_gen
+        description: The file's tag at scoring time; `untagged` where the file had none.
+        data_tests: [not_null]
+      - name: row_in_day
+        description: 1-based position inside the (date, node, model_gen) block.
+        data_tests: [not_null]
+      - name: hour_seq
+        description: '{{ doc("hour_seq") }}'
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+      - name: he_pt
+        description: '{{ doc("he_pt") }}'
+        data_tests: [not_null]
+      - name: p10
+        description: '{{ doc("p10") }}'
+        data_tests: [not_null]
+      - name: p50
+        description: '{{ doc("p50") }}'
+        data_tests: [not_null]
+      - name: p90
+        description: '{{ doc("p90") }}'
+        data_tests: [not_null]
+      - name: actual
+        description: The day-ahead LMP the forecaster scored against, $/MWh. A singular test keeps it equal to `fct_dam_prices_hourly` at `ts_utc`.
+        data_tests: [not_null]
+
+  - name: stg_forecaster__replay_forecasts
+    description: >
+      The replay of this build, horizons 1 to 7, with the UTC key. Partial days (hours the
+      forecaster dropped for missing features) are kept and flagged by `is_complete_day`.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [horizon_days, target_date, row_in_day]
+      - dbt_utils.expression_is_true:
+          name: stg_forecaster__replay_forecasts_band_ordered
+          arguments:
+            expression: "p10 <= p50 and p50 <= p90"
+    columns:
+      - name: file_name
+        description: Replay file the row comes from.
+        data_tests: [not_null]
+      - name: horizon_days
+        description: '{{ doc("horizon_days") }}'
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [1, 2, 3, 4, 5, 6, 7]}
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: target_date
+        description: Pacific delivery date.
+        data_tests: [not_null]
+      - name: row_in_day
+        description: 1-based position inside the day's block.
+        data_tests: [not_null]
+      - name: hour_seq
+        description: '{{ doc("hour_seq") }}'
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }} Null where the position rule could not resolve the row.'
+        data_tests:
+          - not_null:
+              config: {severity: warn}
+      - name: he_pt
+        description: '{{ doc("he_pt") }}'
+        data_tests: [not_null]
+      - name: p10
+        description: '{{ doc("p10") }}'
+        data_tests: [not_null]
+      - name: p50
+        description: '{{ doc("p50") }}'
+        data_tests: [not_null]
+      - name: p90
+        description: '{{ doc("p90") }}'
+        data_tests: [not_null]
+      - name: p50_before
+        description: P50 before the walk-forward recentering, $/MWh.
+      - name: actual
+        description: Day-ahead LMP of the hour, $/MWh; equal to `fct_dam_prices_hourly` at `ts_utc` by a singular test.
+        data_tests: [not_null]
+      - name: naive_recent
+        description: Same Pacific clock hour on the issue day (target minus horizon), $/MWh, as the forecaster computed it.
+      - name: naive_weekly
+        description: Same Pacific clock hour seven days earlier, $/MWh, as the forecaster computed it.
+      - name: in_sample
+        description: True on days the P50 was trained on (on or before the bundle's train_end).
+        data_tests: [not_null]
+      - name: n_rows_in_day
+        description: Rows of the day in the file.
+        data_tests: [not_null]
+      - name: expected_hours
+        description: Hours of the target date (23, 24 or 25).
+        data_tests: [not_null]
+      - name: is_complete_day
+        description: True when the file holds every hour of the day.
+        data_tests: [not_null]

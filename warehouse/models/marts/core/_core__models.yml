@@ -98,3 +98,127 @@ models:
       - {name: end_date, data_type: date}
       - {name: n_days_in_window, data_type: integer, description: "Calendar days from start_date to end_date inclusive."}
       - {name: is_full_calendar_year, data_type: boolean, description: "True when the window is exactly one calendar year: the only windows on which an annualised figure is published."}
+
+  - name: fct_dam_prices_daily
+    description: >
+      Day-ahead prices by node and Pacific operating day: average, on-peak average (HE 7-22),
+      range, negative hours and the TB4 spread (mean of the four highest minus mean of the four
+      lowest hourly prices; null on days with fewer than eight hours). The mean TB4 equals the
+      figure `battery_sim.py tb4` prints, by a test.
+    config:
+      meta: {grain: "one row per node and Pacific operating date"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [node, opr_date]
+      - dbt_utils.expression_is_true:
+          name: fct_dam_prices_daily_spread_only_with_eight_hours
+          arguments:
+            expression: "(tb4_spread_usd_mwh is null) = (n_hours < 8) and (tb4_spread_usd_mwh is null or tb4_spread_usd_mwh >= 0)"
+      - dbt_utils.expression_is_true:
+          name: fct_dam_prices_daily_hours_within_day
+          arguments:
+            expression: "n_hours between 1 and hours_in_day and is_complete_day = (n_hours = hours_in_day)"
+    columns:
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: opr_date
+        description: '{{ doc("opr_date") }}'
+        data_tests: [not_null]
+      - {name: n_hours, description: "Priced hours of the day."}
+      - {name: hours_in_day, description: "Hours the Pacific day has: 23, 24 or 25."}
+      - {name: is_complete_day, description: "n_hours = hours_in_day. The first and last day of the cache are partial by construction."}
+      - {name: lmp_avg_usd_mwh, description: "Mean hourly LMP, $/MWh."}
+      - {name: lmp_onpeak_avg_usd_mwh, description: "Mean hourly LMP over HE 7-22, the forecaster's on-peak mask, $/MWh."}
+      - {name: lmp_min_usd_mwh, description: "Lowest hourly LMP, $/MWh."}
+      - {name: lmp_max_usd_mwh, description: "Highest hourly LMP, $/MWh."}
+      - {name: n_negative_hours, description: "Hours priced below zero."}
+      - {name: tb4_spread_usd_mwh, description: "Mean of the four highest minus mean of the four lowest hourly prices, $/MWh: the gross arbitrage opportunity of a four-hour battery before losses."}
+
+  - name: dim_weather_site
+    description: >
+      The eleven Open-Meteo sites the forecaster reads: five load cities (blended by
+      `load_weight`), three wind areas and three solar regions, from the `weather_sites` seed.
+    config:
+      meta: {grain: "one row per weather site"}
+    columns:
+      - name: site
+        description: Site name, as in the weather column headers.
+        data_tests: [unique, not_null]
+      - name: site_role
+        description: load_city, wind or solar.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [load_city, wind, solar]}
+      - {name: latitude, description: "Degrees north."}
+      - {name: longitude, description: "Degrees east."}
+      - {name: load_weight, description: "Share of the load-weighted temperature; null outside the load cities. The five weights sum to 1."}
+
+  - name: fct_weather_forecast_hourly
+    description: >
+      Forecast-vintage weather for every valid hour, site and lead (1 to 7 days), with the
+      site's role and `is_k1_issue_vintage`, the forecaster's seam rule that picks which lead
+      a one-day-ahead issue sees. Read by `fct_market_fundamentals_hourly` for the
+      load-weighted temperature.
+    config:
+      meta: {grain: "one row per valid UTC hour, weather site and forecast lead"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [ts_utc, site, lead_days]
+    columns:
+      - name: ts_utc
+        description: Valid hour, UTC. Radiation is the mean over the hour ENDING here.
+        data_tests: [not_null]
+      - name: site
+        description: Weather site.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_weather_site'), field: site}
+      - name: lead_days
+        description: Forecast lead in days, 1 to 7.
+        data_tests: [not_null]
+      - {name: opr_date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+      - {name: site_role, description: "load_city, wind or solar."}
+      - {name: temperature_c, description: "2 m air temperature, degrees Celsius."}
+      - {name: relative_humidity_pct, description: "2 m relative humidity, percent."}
+      - {name: shortwave_radiation_wm2, description: "Global horizontal irradiance over the hour ending at ts_utc, W/m2."}
+      - {name: wind_speed_10m_ms, description: "10 m wind speed, m/s."}
+      - {name: cloud_cover_pct, description: "Total cloud cover, percent, as received (a few cells read -1 or 101)."}
+      - name: is_k1_issue_vintage
+        description: >
+          True on the row a one-day-ahead issue sees: lead 1 where the hour's UTC date is its own
+          Pacific operating date and its UTC clock hour is at most 16 (the run initialised before
+          the issue), lead 2 for every later hour of the day. Exactly one lead per hour and site.
+        data_tests: [not_null]
+
+  - name: fct_market_fundamentals_hourly
+    description: >
+      The published fundamentals of every priced hour: CAISO-wide load forecast, SP15 solar and
+      wind forecasts and their mixed-scope net load, the gas and GHG indices of the operating
+      date, the outage report of the operating date, and the load-weighted temperature of the
+      k=1 issue vintage. The forecaster sees the previous day's gas, GHG and outage report;
+      this table shows the day's own.
+    config:
+      meta: {grain: "one row per priced UTC hour"}
+    data_tests:
+      - complete_operating_days
+    columns:
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests: [unique, not_null]
+      - {name: opr_date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+      - {name: load_forecast_mw, description: "Two-day-ahead load forecast for the whole ISO (TAC area CA ISO-TAC), MW."}
+      - {name: solar_forecast_mw, description: "Day-ahead solar forecast for the SP15 hub, MW."}
+      - {name: wind_forecast_mw, description: "Day-ahead wind forecast for the SP15 hub, MW."}
+      - {name: net_load_forecast_mw, description: "load - solar - wind, MW. Mixed scope by construction (ISO-wide load, SP15 renewables), the feature the forecaster uses under that name."}
+      - {name: gas_index, description: "SoCal Citygate gas index of the operating date, $/MMBtu, unlagged. The forecaster reads the previous Pacific day's value."}
+      - {name: ghg_index, description: "GHG allowance index of the operating date, $ per allowance, unlagged. The forecaster reads the previous Pacific day's value."}
+      - {name: outage_mw, description: "Curtailed capacity in the report dated the operating date, MW. The forecaster reads the report of the day before delivery."}
+      - {name: outage_forced_mw, description: "Forced share of the same report, MW."}
+      - {name: load_weighted_temperature_c, description: "Load-weighted mean of the five load cities' forecast temperature at the k=1 issue vintage, degrees Celsius: the temperature feature the forecaster sees. Null where any city is missing."}

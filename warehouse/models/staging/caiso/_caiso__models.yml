@@ -1,7 +1,10 @@
 version: 2
 models:
   - name: stg_caiso__dam_lmp
-    description: Day-ahead hourly LMP at the configured node; one row per UTC hour.
+    description: >
+      Day-ahead hourly LMP at the configured node; one row per UTC hour. The one source of
+      actual prices. Range tests warn: a 5,000 $/MWh hour is a market event, not a build
+      failure; negative prices are real (about one hour in nine, all in daylight).
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           arguments:
@@ -15,26 +18,118 @@ models:
         data_tests: [not_null]
       - name: lmp_usd_mwh
         description: Total LMP, $/MWh. Negative prices are real.
-        data_tests: [not_null]
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: -1000, max_value: 5000}
+              config: {severity: warn}
       - name: mcc_usd_mwh
         description: Marginal congestion component, $/MWh.
+
   - name: stg_caiso__load_forecast_2da
+    description: >
+      CAISO-wide (TAC area CA ISO-TAC) two-day-ahead load forecast, one row per UTC hour: the
+      vintage published before the day-ahead bid. A singular test requires every priced hour
+      inside the common range to have a row; the cache runs past the price cache after every
+      morning issue, and those rows are untested.
     columns:
       - name: ts_utc
+        description: Forecast hour start, UTC.
         data_tests: [unique, not_null]
+      - name: load_forecast_mw
+        description: Forecast CAISO-wide demand, MW. The scope is the whole ISO, unlike the SP15 renewable forecast.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 5000, max_value: 60000}
+              config: {severity: warn}
+
   - name: stg_caiso__renewable_forecast_dam
+    description: >
+      Day-ahead solar and wind forecast for the SP15 trading hub, one row per UTC hour. The
+      solar forecast is not zero at night in a few hundred rows (upstream artefact, kept), so
+      the only range rule is non-negativity, at warn.
     columns:
       - name: ts_utc
+        description: Forecast hour start, UTC.
         data_tests: [unique, not_null]
+      - name: solar_forecast_mw
+        description: SP15 solar forecast, MW.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0}
+              config: {severity: warn}
+      - name: wind_forecast_mw
+        description: SP15 wind forecast, MW.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0}
+              config: {severity: warn}
+
   - name: stg_caiso__gas_index
+    description: >
+      SoCal Citygate gas price index (mean of the two CAISO fuel regions FRSCE1 and FRSDG1), a
+      daily value carried on hourly rows. A singular test warns if a Pacific day holds more
+      than one value. The cache can end before the price cache: the forecaster refreshes it
+      only on its morning run.
     columns:
       - name: ts_utc
+        description: Hour start, UTC; the value steps at Pacific midnight.
         data_tests: [unique, not_null]
+      - name: gas_index
+        description: Gas price index, $/MMBtu, as published by OASIS PRC_FUEL.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 50, inclusive: false}
+              config: {severity: warn}
+
   - name: stg_caiso__ghg_allowance
+    description: >
+      GHG allowance price index, one row per Pacific day stamped at Pacific midnight. Keyed on
+      the operating date: the UTC hour of the stamp moves with DST.
+    data_tests:
+      - dbt_utils.expression_is_true:
+          name: stg_caiso__ghg_allowance_stamp_is_pacific_midnight
+          arguments:
+            expression: "{{ to_market_time('ts_utc') }} = cast(opr_date as timestamp)"
     columns:
       - name: opr_date
+        description: Pacific date of the index value.
         data_tests: [unique, not_null]
+      - name: ts_utc
+        description: Pacific midnight of opr_date, as an instant (07:00 or 08:00 UTC).
+        data_tests: [not_null]
+      - name: ghg_index
+        description: Allowance price index, $ per allowance, as published by OASIS PRC_GHG_ALLOWANCE.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 10, max_value: 100}
+              config: {severity: warn}
+
   - name: stg_caiso__outages_daily
+    description: >
+      Generator outage aggregates from the daily curtailed and non-operational generators
+      report (BA = CISO), one row per report date. The report date is the key: the file's
+      stamp is a calendar date labelled as UTC midnight, never a Pacific instant. Three report
+      dates are missing on the profiled range and the fetcher never retries a day, so the
+      calendar test is held at that count.
+    data_tests:
+      - dbt_utils.expression_is_true:
+          name: stg_caiso__outages_daily_forced_within_total_within_40000
+          arguments:
+            expression: "outage_forced_mw >= 0 and outage_forced_mw <= outage_mw and outage_mw <= 40000"
+          config: {severity: warn}
     columns:
       - name: report_date
+        description: Calendar date of the report (published about 08:30 Pacific on that day).
         data_tests: [unique, not_null]
+      - name: outage_mw
+        description: Curtailed capacity summed over all CISO rows of the report, MW.
+        data_tests: [not_null]
+      - name: outage_forced_mw
+        description: The same for rows whose outage type contains FORCED, MW.
+        data_tests: [not_null]
