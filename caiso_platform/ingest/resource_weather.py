@@ -195,6 +195,34 @@ def fetch_wind_window(start: date, end: date, *, get=None) -> pd.DataFrame:
     return _fetch_window("wind", start, end, get=get)
 
 
+def probe_site(kind: str, site: str, lat: float, lon: float, *, get=None) -> dict:
+    """One `sites` row for a point: the endpoint and model of the kind, and the grid cell and
+    elevation the API reports for the point, read from a one-day request."""
+    get = get or _default_get()
+    params = {
+        "latitude": f"{lat:.4f}",
+        "longitude": f"{lon:.4f}",
+        "hourly": value_columns(kind)[0],
+        "start_date": SITES_PROBE_DAY.isoformat(),
+        "end_date": SITES_PROBE_DAY.isoformat(),
+        "timezone": "UTC",
+        "wind_speed_unit": "ms",
+        "models": KINDS[kind]["model"],
+    }
+    doc = _request(get, KINDS[kind]["endpoint"], params)
+    return {
+        "site": site,
+        "kind": kind,
+        "endpoint": KINDS[kind]["endpoint"],
+        "model": MODEL_LABEL[kind],
+        "requested_latitude": lat,
+        "requested_longitude": lon,
+        "grid_latitude": float(doc["latitude"]),
+        "grid_longitude": float(doc["longitude"]),
+        "grid_elevation_m": float(doc["elevation"]),
+    }
+
+
 def fetch_sites(*, get=None) -> pd.DataFrame:
     """One row per portfolio site and kind: the grid cell, elevation and model behind its
     weather, read from a one-day request to the kind's endpoint. No fetch stamp, so the frame
@@ -202,35 +230,10 @@ def fetch_sites(*, get=None) -> pd.DataFrame:
     get = get or _default_get()
     spec = schemas.RAW["resource_wx_sites"]
     rows = []
-    n = 0
     for kind in sorted(KINDS):
         for site, lat, lon in portfolio_sites(kind):
-            if n:
+            if rows:
                 time.sleep(PAUSE_SECONDS)
-            n += 1
-            params = {
-                "latitude": f"{lat:.4f}",
-                "longitude": f"{lon:.4f}",
-                "hourly": value_columns(kind)[0],
-                "start_date": SITES_PROBE_DAY.isoformat(),
-                "end_date": SITES_PROBE_DAY.isoformat(),
-                "timezone": "UTC",
-                "wind_speed_unit": "ms",
-                "models": KINDS[kind]["model"],
-            }
-            doc = _request(get, KINDS[kind]["endpoint"], params)
-            rows.append(
-                {
-                    "site": site,
-                    "kind": kind,
-                    "endpoint": KINDS[kind]["endpoint"],
-                    "model": MODEL_LABEL[kind],
-                    "requested_latitude": lat,
-                    "requested_longitude": lon,
-                    "grid_latitude": float(doc["latitude"]),
-                    "grid_longitude": float(doc["longitude"]),
-                    "grid_elevation_m": float(doc["elevation"]),
-                }
-            )
+            rows.append(probe_site(kind, site, lat, lon, get=get))
     out = pd.DataFrame(rows, columns=list(spec.columns))
     return out.sort_values(list(spec.key)).reset_index(drop=True)
