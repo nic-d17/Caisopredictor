@@ -1,3 +1,14 @@
+> **Archived, 2026-10.** Kept for history. This audit describes the design as it stood at
+> commit e9c4c3a; every line reference below is dead and the far-bundle price features it
+> traces (`lag_7d`, `roll7_mean_far`, `neg_share_30d_far`) no longer exist, replaced by the
+> issue-relative features of `build_issue_lag_features`. Its findings were implemented: the
+> issue-aware guard (`assert_day_ahead_safe(target, issue=...)`), the backtest truncation
+> spot-checks, the DST amendment. Two statements no longer hold as written: the near bundle is
+> taken for one day ahead only (`days_ahead <= 1`), so k >= 2 takes the far bundle; and the far
+> NaN gate does not refuse k >= 8, since issue-relative features exist at any horizon (`predict`
+> prints a note instead). The seam rule it leaves provisional is the rule the forecaster still
+> uses. Current, regenerated results are in [`docs/results.md`](../results.md).
+
 # Horizon integrity audit — far-bundle price features at D+k, k ≥ 3
 
 Audited 2026-07-05 against `caiso_dam_estimator.py` (commit e9c4c3a).
