@@ -15,11 +15,9 @@ models:
         columns: [metric_id]
     data_tests:
       - dbt_utils.expression_is_true:
-          name: rpt_published_metrics_forecast_rows_carry_their_window
+          name: rpt_published_metrics_every_row_carries_its_window
           arguments:
             expression: "window_id is not null and n_days is not null and n_days_in_window is not null and first_date is not null and last_date is not null"
-          config:
-            where: "section = 'forecast'"
       - dbt_utils.expression_is_true:
           name: rpt_published_metrics_headline_rows_have_no_provisional_day
           arguments:
@@ -63,11 +61,11 @@ models:
               arguments: {values: [usd_per_mwh, usd, usd_per_mw_day, usd_per_kw_year, usd_per_mw_year, ratio, days, hours, tstat, count, seconds]}
       - name: window_id
         data_type: varchar
-        description: '{{ doc("window_id") }} Null on rows measured per calendar year rather than per window (supply).'
+        description: '{{ doc("window_id") }} Every row carries one; a supply row carries the full-calendar-year window of its year, and a year without a window row is not published.'
         data_tests:
           - relationships:
               arguments: {to: ref('evaluation_windows'), field: window_id}
-      - {name: n_days, data_type: integer, description: "Settled days the row was measured on, inside the window."}
+      - {name: n_days, data_type: integer, description: "Settled days the row was measured on, inside the window. On supply rows the window's calendar days: the yearly marts cover every priced hour of a year they keep (at least 98% of them)."}
       - {name: n_days_in_window, data_type: integer, description: "Calendar days of the window; a row whose days cover less than 98% of them is shown with its real span."}
       - {name: n_days_provisional, data_type: integer, description: "Days whose real-time price is still inside the correction window; 0 on every row of this table that is not a trading summary, and 0 on every headline row."}
       - {name: first_date, data_type: date, description: "First settled day the row covers."}
@@ -92,7 +90,9 @@ unit_tests:
       measure without a catalog row is not published; a `measure` baseline is read from the same
       source row; a `strategy` baseline is the same measure of the named strategy on the same
       resource and year; the id is section, key path and metric key; the headline seed marks
-      the row and orders it.
+      the row and orders it. A supply row carries the full-calendar-year window of its year
+      from `dim_window_day`; a partial year, and a full year the seed has no window for, are
+      not published.
     model: rpt_published_metrics
     given:
       - input: ref('rpt_forecast_skill')
@@ -104,12 +104,16 @@ unit_tests:
           - {resource_id: solar_x, strategy_id: curtail_negative, year: 2025, is_full_year: true, capacity_factor: 0.33, value_factor: 0.42, flat_price_usd_mwh: 32.0, capture_price_usd_mwh: 13.4, realized_price_usd_per_potential_mwh: 16.7, value_factor_realized: 0.52, capture_price_delivered_usd_mwh: 23.4, revenue_usd: 4.9e6, revenue_per_mw_year: 49000.0, share_energy_in_negative_price_hours: 0.29, curtailed_share: 0.29}
           - {resource_id: solar_x, strategy_id: must_run, year: 2025, is_full_year: true, capacity_factor: 0.33, value_factor: 0.42, flat_price_usd_mwh: 32.0, capture_price_usd_mwh: 13.4, realized_price_usd_per_potential_mwh: 13.4, value_factor_realized: 0.42, capture_price_delivered_usd_mwh: 13.4, revenue_usd: 3.9e6, revenue_per_mw_year: 39000.0, share_energy_in_negative_price_hours: 0.29, curtailed_share: 0.0}
           - {resource_id: solar_x, strategy_id: must_run, year: 2026, is_full_year: false, capacity_factor: 0.37, value_factor: 0.43, flat_price_usd_mwh: 24.0, capture_price_usd_mwh: 10.5, realized_price_usd_per_potential_mwh: 10.5, value_factor_realized: 0.43, capture_price_delivered_usd_mwh: 10.5, revenue_usd: 2.1e6, revenue_per_mw_year: 34000.0, share_energy_in_negative_price_hours: 0.42, curtailed_share: 0.0}
+          - {resource_id: solar_x, strategy_id: must_run, year: 2024, is_full_year: true, capacity_factor: 0.34, value_factor: 0.32, flat_price_usd_mwh: 33.0, capture_price_usd_mwh: 10.4, realized_price_usd_per_potential_mwh: 10.4, value_factor_realized: 0.32, capture_price_delivered_usd_mwh: 10.4, revenue_usd: 3.1e6, revenue_per_mw_year: 31000.0, share_energy_in_negative_price_hours: 0.35, curtailed_share: 0.0}
       - input: ref('rpt_supply_shape_validation')
         rows: []
       - input: ref('fct_dam_prices_daily')
         rows: []
       - input: ref('dim_window_day')
-        rows: []
+        rows:
+          - {window_id: cy2025, basis: history, opr_date: 2025-01-01, start_date: 2025-01-01, end_date: 2025-12-31, n_days_in_window: 365, is_full_calendar_year: true}
+          - {window_id: cy2025, basis: history, opr_date: 2025-01-02, start_date: 2025-01-01, end_date: 2025-12-31, n_days_in_window: 365, is_full_calendar_year: true}
+          - {window_id: cy2026_ytd, basis: history, opr_date: 2026-01-01, start_date: 2026-01-01, end_date: 2026-08-26, n_days_in_window: 238, is_full_calendar_year: false}
       - input: ref('metric_catalog')
         rows:
           - {source_model: rpt_forecast_skill, measure: mae_usd_mwh, metric_key: mae, section: forecast, label: MAE, unit: usd_per_mwh, baseline_kind: measure, baseline_ref: mae_naive_recent_usd_mwh, baseline_label: naive recent, caveat: c1}
@@ -123,5 +127,5 @@ unit_tests:
         - {metric_id: forecast.replay.k1.oos_pristine.coverage, section: forecast, label: Coverage, value: 0.76, unit: ratio, window_id: oos_pristine, n_days: 43, n_days_in_window: 43, n_days_provisional: 0, first_date: 2026-07-13, last_date: 2026-08-24, baseline_label: null, baseline_value: null, caveat: c2, source_model: rpt_forecast_skill, is_headline: false, display_order: null}
         - {metric_id: forecast.replay.k1.oos_pristine.mae, section: forecast, label: MAE, value: 4.2, unit: usd_per_mwh, window_id: oos_pristine, n_days: 43, n_days_in_window: 43, n_days_provisional: 0, first_date: 2026-07-13, last_date: 2026-08-24, baseline_label: naive recent, baseline_value: 4.7, caveat: c1, source_model: rpt_forecast_skill, is_headline: true, display_order: 320}
         - {metric_id: forecast.replay.k2.oos_pristine.mae, section: forecast, label: MAE, value: 7.7, unit: usd_per_mwh, window_id: oos_pristine, n_days: 43, n_days_in_window: 43, n_days_provisional: 0, first_date: 2026-07-13, last_date: 2026-08-24, baseline_label: naive recent, baseline_value: 6.4, caveat: c1, source_model: rpt_forecast_skill, is_headline: false, display_order: null}
-        - {metric_id: supply.solar_x.curtail_negative.2025.realized_price_vs_must_run, section: supply, label: Realized price, value: 16.7, unit: usd_per_mwh, window_id: null, n_days: null, n_days_in_window: null, n_days_provisional: 0, first_date: null, last_date: null, baseline_label: must-run, baseline_value: 13.4, caveat: c3, source_model: rpt_supply_resource_yearly, is_headline: false, display_order: null}
-        - {metric_id: supply.solar_x.must_run.2025.realized_price_vs_must_run, section: supply, label: Realized price, value: 13.4, unit: usd_per_mwh, window_id: null, n_days: null, n_days_in_window: null, n_days_provisional: 0, first_date: null, last_date: null, baseline_label: must-run, baseline_value: 13.4, caveat: c3, source_model: rpt_supply_resource_yearly, is_headline: false, display_order: null}
+        - {metric_id: supply.solar_x.curtail_negative.2025.realized_price_vs_must_run, section: supply, label: Realized price, value: 16.7, unit: usd_per_mwh, window_id: cy2025, n_days: 365, n_days_in_window: 365, n_days_provisional: 0, first_date: 2025-01-01, last_date: 2025-12-31, baseline_label: must-run, baseline_value: 13.4, caveat: c3, source_model: rpt_supply_resource_yearly, is_headline: false, display_order: null}
+        - {metric_id: supply.solar_x.must_run.2025.realized_price_vs_must_run, section: supply, label: Realized price, value: 13.4, unit: usd_per_mwh, window_id: cy2025, n_days: 365, n_days_in_window: 365, n_days_provisional: 0, first_date: 2025-01-01, last_date: 2025-12-31, baseline_label: must-run, baseline_value: 13.4, caveat: c3, source_model: rpt_supply_resource_yearly, is_headline: false, display_order: null}

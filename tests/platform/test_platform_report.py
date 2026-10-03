@@ -198,12 +198,19 @@ def _results():
         "platform": {"models": 42, "dbt_tests": 298, "sources": 16, "seeds": 8},
         "windows": [
             {
+                "window_id": "cy2025",
+                "basis": "history",
+                "start_date": "2025-01-01",
+                "end_date": "2025-12-31",
+                "description": "Full calendar year",
+            },
+            {
                 "window_id": "live_2026q3",
                 "basis": "live",
                 "start_date": "2026-07-07",
                 "end_date": "2026-08-26",
                 "description": "Issued before the deadline; long gaps",
-            }
+            },
         ],
         "metrics": [
             _metric(
@@ -228,6 +235,11 @@ def _results():
                 0.335409,
                 "ratio",
                 label="Capacity factor",
+                window_id="cy2025",
+                n_days=365,
+                n_days_in_window=365,
+                first_date="2025-01-01",
+                last_date="2025-12-31",
                 caveat="On potential output.",
                 source_model="rpt_supply_resource_yearly",
                 is_headline=True,
@@ -256,6 +268,7 @@ EXPECTED_TABLES = "\n".join(
         "",
         "| window | basis | from | to | meaning |",
         "|---|---|---|---|---|",
+        "| cy2025 | history | 2025-01-01 | 2025-12-31 | Full calendar year |",
         "| live_2026q3 | live | 2026-07-07 | 2026-08-26 | Issued before the deadline; long gaps |",
         "",
         "## Supply",
@@ -263,7 +276,7 @@ EXPECTED_TABLES = "\n".join(
         "| metric | what | value | baseline | window | days | caveat |",
         "|---|---|---|---|---|---|---|",
         "| `supply.solar_x.curtail_negative.2025.capacity_factor` | Capacity factor, solar_x "
-        "curtail_negative 2025 | 0.335 |  |  |  | On potential output. |",
+        "curtail_negative 2025 | 0.335 |  | cy2025 | 365 | On potential output. |",
         "",
         "## Forecast skill",
         "",
@@ -313,7 +326,7 @@ def test_readme_block_lists_headline_rows_in_display_order_then_the_platform_fac
     assert lines[0] == report.RESULTS_START and lines[-1] == report.RESULTS_END
     rows = [line for line in lines if line.startswith("| ") and not line.startswith("| what")]
     assert rows == [
-        "| Capacity factor, solar_x curtail_negative 2025 | 0.335 |  |  |  |",
+        "| Capacity factor, solar_x curtail_negative 2025 | 0.335 |  | cy2025 | 365 |",
         "| MAE of the P50, live k1 | 6.10 $/MWh | yesterday's price: 6.92 $/MWh | live_2026q3 "
         "| 16 of 51 (2026-07-07 to 2026-08-26) |",
     ]
@@ -345,11 +358,15 @@ create table marts.rpt_published_metrics (
 insert into marts.rpt_published_metrics values
     ('forecast.live.k1.w.mae', 'forecast', 'MAE', 6.1, 'usd_per_mwh', 'w', 2, 2, 0,
      date '2026-08-01', date '2026-08-02', 'naive', 7.2, 'c', 'rpt_forecast_skill', true, 300),
-    ('supply.r.s.2025.cf', 'supply', 'CF', 0.33, 'ratio', null, null, null, 0, null, null, null,
-     null, 'c', 'rpt_supply_resource_yearly', false, null);
+    ('supply.r.s.2025.cf', 'supply', 'CF', 0.33, 'ratio', 'cy2025', 365, 365, 0,
+     date '2025-01-01', date '2025-12-31', null, null, 'c', 'rpt_supply_resource_yearly',
+     false, null);
 create table seeds.evaluation_windows as
-select 'w' as window_id, 'live' as basis, date '2026-08-01' as start_date,
-       date '2026-08-02' as end_date, 'two days' as description;
+select * from (values
+    ('w', 'live', date '2026-08-01', date '2026-08-02', 'two days'),
+    ('cy2025', 'history', date '2025-01-01', date '2025-12-31', 'a year'),
+    ('unused', 'history', date '2024-01-01', date '2024-12-31', 'quoted by no metric'))
+    v(window_id, basis, start_date, end_date, description);
 create table marts.fct_fmm_prices_15min as
 select timestamptz '2026-08-03 01:15:00+00' as interval_start_utc;
 create table hours as
@@ -461,14 +478,21 @@ def test_write_then_check_round_trips_and_check_fails_on_a_changed_value(
         results["metrics"][0]["first_date"] == "2026-08-01"
         and results["metrics"][0]["value"] == 6.1
     )
-    assert results["windows"] == [
+    assert results["windows"] == [  # the windows the metrics quote, in date order; not `unused`
+        {
+            "window_id": "cy2025",
+            "basis": "history",
+            "start_date": "2025-01-01",
+            "end_date": "2025-12-31",
+            "description": "a year",
+        },
         {
             "window_id": "w",
             "basis": "live",
             "start_date": "2026-08-01",
             "end_date": "2026-08-02",
             "description": "two days",
-        }
+        },
     ]
     assert (docs / "results.md").read_text() == report.render_results_md(results)
     assert report.render_readme_block(results) in readme.read_text()

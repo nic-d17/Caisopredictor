@@ -375,8 +375,7 @@ def render_results_md(results: dict) -> str:
         "",
         "A row names the closed window it was measured on and the settled days inside it; when "
         "those days cover less than 98% of the window's calendar days the row also shows the first "
-        "and last day it covers. A baseline is measured on the same days. Supply rows are per "
-        "resource, strategy and full calendar year and carry no window.",
+        "and last day it covers. A baseline is measured on the same days.",
     ]
     if results.get("windows"):
         lines += [

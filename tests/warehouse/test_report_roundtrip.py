@@ -98,18 +98,28 @@ def test_every_headline_id_is_published_once(request, fixture):
 
 
 @BOTH_BUILDS
-def test_forecast_rows_quote_a_closed_window_with_its_days(request, fixture):
+def test_every_row_quotes_a_closed_window_of_the_seed_with_its_days(request, fixture):
+    """Forecast, supply and price rows alike: the window is a seed row and the days lie inside
+    it. A supply year is published through the seed's full-calendar-year window, never through
+    the data alone."""
     wh = request.getfixturevalue(fixture)
     rows = wh.query(
-        "select metric_id, window_id, n_days, n_days_in_window, first_date, last_date"
-        " from marts.rpt_published_metrics where section = 'forecast'"
+        "select metric_id, section, window_id, n_days, n_days_in_window, first_date, last_date"
+        " from marts.rpt_published_metrics"
     )
-    assert len(rows) > 0 and rows.notna().all().all()
+    assert set(rows["section"]) >= {"forecast", "supply", "prices"} and rows.notna().all().all()
     assert (rows["n_days"] <= rows["n_days_in_window"]).all()
     windows = read_seed("evaluation_windows").set_index("window_id")
     for r in rows.itertuples():
         assert pd.Timestamp(r.first_date) >= pd.Timestamp(windows.loc[r.window_id, "start_date"])
         assert pd.Timestamp(r.last_date) <= pd.Timestamp(windows.loc[r.window_id, "end_date"])
+    supply = rows[rows["section"] == "supply"]
+    assert set(supply["window_id"]) == {"cy2024", "cy2025"}
+    for r in supply.itertuples():
+        w = windows.loc[r.window_id]
+        assert r.window_id == f"cy{pd.Timestamp(r.first_date).year}"
+        calendar_days = (pd.Timestamp(w["end_date"]) - pd.Timestamp(w["start_date"])).days + 1
+        assert r.n_days == r.n_days_in_window == calendar_days
 
 
 def test_catalog_check_passes_on_the_committed_page(warehouse):
