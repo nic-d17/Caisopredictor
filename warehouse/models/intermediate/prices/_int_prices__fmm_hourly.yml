@@ -1,0 +1,70 @@
+version: 2
+models:
+  - name: int_prices__fmm_hourly
+    description: >
+      Hourly real-time price per node and UTC hour, read from the incremental fct_fmm_prices_15min:
+      the simple mean of exactly four fifteen-minute LMPs (null otherwise) and the status of the
+      hour (missing below four intervals, provisional if any interval is, else final).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [node, ts_utc]
+    columns:
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests: [not_null]
+      - name: n_intervals
+        description: Fifteen-minute intervals present in the hour (1 to 4).
+        data_tests:
+          - accepted_values:
+              arguments: {values: [1, 2, 3, 4], quote: false}
+      - name: rt_fmm_lmp_usd_mwh
+        description: Mean of the four FMM LMPs of the hour, $/MWh; null unless all four exist.
+      - name: rt_price_status
+        description: '{{ doc("price_status") }}'
+        data_tests:
+          - accepted_values:
+              arguments: {values: [missing, provisional, final]}
+
+unit_tests:
+  - name: int_prices__fmm_hourly_mean_of_four_intervals
+    description: Four intervals give their simple mean and a final hour.
+    model: int_prices__fmm_hourly
+    given:
+      - input: ref('fct_fmm_prices_15min')
+        rows:
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:00:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 9.63951, price_status: final}
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:15:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 12.99128, price_status: final}
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:30:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 11.76588, price_status: final}
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:45:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 13.30319, price_status: final}
+    expect:
+      rows:
+        - {node: TH_SP15_GEN-APND, ts_utc: "2026-01-05 12:00:00+00", n_intervals: 4, rt_fmm_lmp_usd_mwh: 11.924965, rt_price_status: final}
+  - name: int_prices__fmm_hourly_three_intervals_are_missing
+    description: Three intervals give no price and the status missing.
+    model: int_prices__fmm_hourly
+    given:
+      - input: ref('fct_fmm_prices_15min')
+        rows:
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:00:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 9.63951, price_status: final}
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:15:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 12.99128, price_status: final}
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:45:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 13.30319, price_status: final}
+    expect:
+      rows:
+        - {node: TH_SP15_GEN-APND, ts_utc: "2026-01-05 12:00:00+00", n_intervals: 3, rt_fmm_lmp_usd_mwh: null, rt_price_status: missing}
+  - name: int_prices__fmm_hourly_one_provisional_interval_makes_the_hour_provisional
+    description: A single provisional interval leaves the hour provisional.
+    model: int_prices__fmm_hourly
+    given:
+      - input: ref('fct_fmm_prices_15min')
+        rows:
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:00:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 9.63951, price_status: final}
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:15:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 12.99128, price_status: provisional}
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:30:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 11.76588, price_status: final}
+          - {node: TH_SP15_GEN-APND, interval_start_utc: "2026-01-05 12:45:00+00", ts_utc_hour: "2026-01-05 12:00:00+00", lmp_usd_mwh: 13.30319, price_status: final}
+    expect:
+      rows:
+        - {node: TH_SP15_GEN-APND, ts_utc: "2026-01-05 12:00:00+00", n_intervals: 4, rt_fmm_lmp_usd_mwh: 11.924965, rt_price_status: provisional}
