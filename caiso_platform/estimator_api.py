@@ -51,7 +51,9 @@ def run_cli(
     subcommand; the caller passes them."""
     ctx = ctx or default_context()
     env = dict(os.environ, OMP_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1")
-    env.setdefault("MPLCONFIGDIR", tempfile.mkdtemp(prefix="mpl-"))
+    if "MPLCONFIGDIR" not in env:
+        # matplotlib is imported lazily by the plotting path; keep its cache out of $HOME.
+        env["MPLCONFIGDIR"] = tempfile.mkdtemp(prefix="mpl-")
     cmd = [sys.executable, "-u", "caiso_dam_estimator.py", *argv]
     return subprocess.run(
         cmd, cwd=ctx.repo_root, env=env, text=True, capture_output=True, check=check
