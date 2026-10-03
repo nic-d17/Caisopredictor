@@ -10,7 +10,8 @@ with forecast as (
     -- rpt_forecast_skill, key (forecast_source, horizon_days, window_id). Horizon 1 is published
     -- on every window of the source's basis; the horizon curve (k = 1..7) on the pristine window
     -- only, and beyond horizon 1 only the MAE against yesterday's price survives the catalog
-    -- join below. No forecast day is provisional: skill is scored on published day-ahead prices.
+    -- join below. n_days is both a measure (scored days) and a column every row carries, hence
+    -- the copy. No forecast day is provisional: skill is scored on published day-ahead prices.
     select
         'rpt_forecast_skill'                                        as source_model,
         forecast_source || '.k' || horizon_days || '.' || window_id as key_path,
@@ -125,6 +126,7 @@ published as (
         c.section || '.' || u.key_path || '.' || c.metric_key as metric_id
     from unpivoted u
     join {{ ref('metric_catalog') }} c using (source_model, measure)
+    -- the horizon curve: beyond horizon 1 only the MAE against yesterday's price is published
     where coalesce(u.horizon_days, 1) = 1 or c.metric_key = 'mae'
 ),
 
