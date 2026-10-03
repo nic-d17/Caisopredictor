@@ -149,16 +149,18 @@ PATCH_TARGETS = {
 }
 
 
-def apply_patches(ctx: FrozenContext) -> dict[str, int]:
+def apply_patches(ctx: FrozenContext) -> dict[str, list[str]]:
+    """Patch every target in every loaded forecaster module; name -> modules reached."""
     modules = estimator_modules(ctx.script)
     hits = {}
     for name, build in PATCH_TARGETS.items():
-        hits[name] = patch_everywhere(name, build(ctx), modules)
-        if hits[name] == 0:
+        reached = [m.__name__ for m in modules if name in vars(m)]
+        if patch_everywhere(name, build(ctx), modules) == 0:
             raise RuntimeError(
                 f"frozen driver: no loaded forecaster module defines {name!r}; "
                 f"modules seen: {[m.__name__ for m in modules]}"
             )
+        hits[name] = reached
     return hits
 
 
@@ -178,7 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     block_sockets()
     script = load_script(Path(args.script))
     hits = apply_patches(FrozenContext(args.now, args.snapshot, script))
-    print("[frozen] " + ", ".join(f"{k} x{v}" for k, v in hits.items()), file=sys.stderr)
+    for name, reached in hits.items():
+        print(f"[frozen] {name} -> {', '.join(reached)}", file=sys.stderr)
     sys.argv = [Path(args.script).name, *estimator_argv]
     return script.main()
 
