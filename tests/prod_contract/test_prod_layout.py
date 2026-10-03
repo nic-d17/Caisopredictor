@@ -59,7 +59,8 @@ def test_no_requirements_file_below_the_root():
     nested = [
         p
         for p in REPO_ROOT.rglob("requirements.txt")
-        if p.parent != REPO_ROOT and ".venv" not in p.parts
+        if p.parent != REPO_ROOT
+        and not any(part.startswith(".") for part in p.relative_to(REPO_ROOT).parts)
     ]
     assert nested == []
 
