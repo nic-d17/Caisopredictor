@@ -1,7 +1,12 @@
 version: 2
 seeds:
   - name: strategies
-    description: Every simulated strategy, baseline and bound. Read by the Python producers and by dbt.
+    description: >
+      Every simulated strategy, sensitivity, baseline and bound of the three books, with the
+      rule parameters the Python producers and the warehouse read (the band multiplier of the
+      band-fade bids, the offer floor of the supply strategies). Exactly one strategy per book
+      is the book of record; the rows are fixed before any real-time price is joined to a
+      forecast and no variant is added after the fact.
     config:
       column_types: {strategy_id: varchar, book: varchar, role: varchar, is_book_of_record: boolean, information_set: varchar, band_k: double, offer_floor_usd_mwh: double, description: varchar}
     columns:
@@ -15,15 +20,62 @@ seeds:
         data_tests:
           - accepted_values:
               arguments: {values: [strategy, sensitivity, baseline, bound]}
+      - name: is_book_of_record
+        data_tests: [not_null]
+      - name: information_set
+        description: "`forecast`, `history`, `actual` or `hindcast`: what the rule may read."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [forecast, history, actual, hindcast]}
+      - name: band_k
+        description: Band-fade limit multiplier; set on the forecast-driven trading strategies only.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 1}
   - name: battery_assets
+    description: >
+      The batteries of the storage book with the six parameters the daily LP runs with. The
+      one row is the `battery_sim.py` default battery: 100 MW, 400 MWh, round-trip efficiency
+      0.86, one cycle a day, $3/MWh degradation, 50% initial state of charge.
     config:
       column_types: {asset_id: varchar, node: varchar, power_mw: double, energy_mwh: double, rte: double, cycles_per_day: double, degradation_usd_mwh: double, soc0_frac: double, description: varchar}
     columns:
       - name: asset_id
         data_tests: [unique, not_null]
+      - name: power_mw
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+      - name: energy_mwh
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+      - name: rte
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 1, inclusive: false}
+      - name: soc0_frac
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 1}
   - name: fee_scenarios
+    description: >
+      Assumed costs applied to every trading summary row: a haircut per cleared MWh and the
+      bid segment fee per submitted bid. `gross` is no cost; `fee_100` is $1.00 per cleared MWh
+      plus $0.005 per bid segment, inside the range of uplift on virtual supply implied by the
+      2024 market monitoring report. These are assumptions, not settlement rules.
     config:
       column_types: {fee_scenario_id: varchar, usd_per_cleared_mwh: double, usd_per_bid_segment: double, description: varchar}
     columns:
       - name: fee_scenario_id
         data_tests: [unique, not_null]
+      - name: usd_per_cleared_mwh
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0}
+      - name: usd_per_bid_segment
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0}
