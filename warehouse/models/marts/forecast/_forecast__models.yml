@@ -60,3 +60,133 @@ models:
       - {name: in_sample, data_type: boolean, description: "True on replay days the P50 was trained on; always false on live rows."}
       - {name: is_complete_day, data_type: boolean, description: "True when every hour of the Pacific day is present for this source and horizon."}
       - {name: is_skill_eligible, data_type: boolean, description: '{{ doc("forecast__is_skill_eligible") }}'}
+
+  - name: fct_forecast_error_hourly
+    description: >
+      `fct_forecast_hourly` next to what happened: the day-ahead price of the hour, the signed
+      error (`p50 - actual`), its absolute value, the P10-P90 band hit and the two persistence
+      baselines of the forecaster. Hours without a day-ahead price yet (the newest live issue
+      every morning) carry null actuals and are not skill-eligible.
+    config:
+      meta: {grain: "one row per forecast source, horizon, node and UTC hour"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [forecast_source, horizon_days, node, ts_utc]
+      - dbt_utils.expression_is_true:
+          name: fct_forecast_error_hourly_eligible_rows_have_a_price
+          arguments:
+            expression: "actual_usd_mwh is not null and error_usd_mwh = p50 - actual_usd_mwh"
+            where: "is_skill_eligible"
+    columns:
+      - name: forecast_source
+        description: '{{ doc("forecast_source") }}'
+        data_tests: [not_null]
+      - name: horizon_days
+        description: '{{ doc("horizon_days") }}'
+        data_tests: [not_null]
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests: [not_null]
+      - {name: opr_date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+      - {name: he_pt, description: '{{ doc("he_pt") }}'}
+      - {name: p10, description: '{{ doc("p10") }}'}
+      - {name: p50, description: '{{ doc("p50") }}'}
+      - {name: p90, description: '{{ doc("p90") }}'}
+      - {name: actual_usd_mwh, description: "Day-ahead LMP of the hour, $/MWh; null until published."}
+      - {name: error_usd_mwh, description: '{{ doc("forecast__error_sign") }}'}
+      - {name: abs_error_usd_mwh, description: "Absolute error, $/MWh."}
+      - {name: in_band, description: "True when the actual lies between p10 and p90 inclusive."}
+      - {name: naive_recent_usd_mwh, description: "Persistence baseline: the same Pacific clock hour `horizon_days` earlier, $/MWh."}
+      - {name: naive_weekly_usd_mwh, description: "Persistence baseline: the same Pacific clock hour seven days earlier, $/MWh."}
+      - {name: issued_at_utc, description: "Live only: the issue instant."}
+      - {name: model_gen, description: "Live only: the engine and training-date tag."}
+      - {name: in_sample, description: "True on replay days the P50 was trained on."}
+      - {name: is_complete_day, description: "True when every hour of the Pacific day is present for this source and horizon."}
+      - {name: is_skill_eligible, description: '{{ doc("forecast__is_skill_eligible") }} In this table the hour must also have a price.'}
+
+  - name: fct_forecast_error_daily
+    description: >
+      Daily error summary over days whose every hour is skill-eligible (out of sample, the day
+      complete, a price for every hour): the only days that enter a skill figure. Baseline
+      errors average over the hours where the baseline exists; the hour counts are carried so
+      a window can weight days exactly.
+    config:
+      meta: {grain: "one row per forecast source, horizon, node and Pacific operating date"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [forecast_source, horizon_days, node, opr_date]
+    columns:
+      - name: forecast_source
+        description: '{{ doc("forecast_source") }}'
+        data_tests: [not_null]
+      - name: horizon_days
+        description: '{{ doc("horizon_days") }}'
+        data_tests: [not_null]
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: opr_date
+        description: '{{ doc("opr_date") }}'
+        data_tests: [not_null]
+      - name: n_hours
+        description: Hours of the day, all priced (23, 24 or 25).
+        data_tests:
+          - accepted_values:
+              arguments: {values: [23, 24, 25]}
+      - {name: mae_usd_mwh, description: "Mean absolute error of p50 over the day, $/MWh."}
+      - {name: bias_usd_mwh, description: "Mean of `p50 - actual` over the day, $/MWh; positive = over-forecast."}
+      - {name: coverage_p10_p90, description: "Share of hours whose actual lies inside the P10-P90 band."}
+      - {name: mae_naive_recent_usd_mwh, description: "Mean absolute error of the recent-day persistence baseline over the hours where it exists, $/MWh."}
+      - {name: mae_naive_weekly_usd_mwh, description: "Mean absolute error of the weekly persistence baseline over the hours where it exists, $/MWh."}
+      - {name: n_hours_naive_recent, description: "Hours with a recent-day baseline."}
+      - {name: n_hours_naive_weekly, description: "Hours with a weekly baseline."}
+
+  - name: rpt_forecast_skill
+    description: >
+      Forecast skill by source, horizon and closed evaluation window: hour-weighted MAE against
+      both persistence baselines, bias, band coverage, the median daily MAE and the number of
+      days the forecast beat yesterday's price. Days come from `dim_window_day` where the
+      window's basis equals the forecast source; `n_days`, `first_date` and `last_date` state
+      the real span against `n_days_in_window`.
+    config:
+      meta: {grain: "one row per forecast source, horizon and evaluation window"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [forecast_source, horizon_days, window_id]
+      - dbt_utils.expression_is_true:
+          name: rpt_forecast_skill_days_inside_the_window
+          arguments:
+            expression: "n_days <= n_days_in_window and days_beating_naive_recent <= n_days and n_days > 0"
+    columns:
+      - name: forecast_source
+        description: '{{ doc("forecast_source") }}'
+        data_tests: [not_null]
+      - name: horizon_days
+        description: '{{ doc("horizon_days") }}'
+        data_tests: [not_null]
+      - name: window_id
+        description: '{{ doc("window_id") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('evaluation_windows'), field: window_id}
+      - {name: node, description: '{{ doc("node") }}'}
+      - {name: n_days, description: "Skill-eligible days inside the window."}
+      - {name: n_days_in_window, description: "Calendar days of the window."}
+      - {name: first_date, description: "First scored day inside the window."}
+      - {name: last_date, description: "Last scored day inside the window."}
+      - {name: n_hours, description: "Priced hours over the scored days."}
+      - {name: mae_usd_mwh, description: "Hour-weighted mean absolute error of p50, $/MWh."}
+      - {name: mae_naive_recent_usd_mwh, description: "The same for yesterday's-price persistence (`horizon_days` earlier), $/MWh."}
+      - {name: mae_naive_weekly_usd_mwh, description: "The same for last week's price, $/MWh."}
+      - {name: bias_usd_mwh, description: "Hour-weighted mean of `p50 - actual`, $/MWh."}
+      - {name: coverage_p10_p90, description: "Hour-weighted share of actuals inside the P10-P90 band."}
+      - {name: median_daily_mae_usd_mwh, description: "Median of the daily MAE over the scored days, $/MWh."}
+      - {name: days_beating_naive_recent, description: "Scored days whose MAE is below the recent-day baseline's."}
