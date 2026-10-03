@@ -1,0 +1,10 @@
+window_id,basis,start_date,end_date,description
+oos_selection,replay,2026-04-06,2026-07-04,Out of sample but used for model selection: optimistic
+oos_post_training,replay,2026-07-05,2026-08-24,After the bundle was trained; the walk-forward layer was partly designed on its first week
+oos_pristine,replay,2026-07-13,2026-08-24,No model or layer decision has seen these days
+oos_all,replay,2026-04-06,2026-08-24,Every out-of-sample replay day
+live_2026q3,live,2026-07-07,2026-08-26,Forecasts issued before the 10:00 PT bid deadline; long gaps
+cy2023,history,2023-04-01,2023-12-31,Partial year: from the first day in the data; each report states its real span
+cy2024,history,2024-01-01,2024-12-31,Full calendar year
+cy2025,history,2025-01-01,2025-12-31,Full calendar year
+cy2026_ytd,history,2026-01-01,2026-08-26,Partial year: closed the day before the newest issued forecast when the windows were set

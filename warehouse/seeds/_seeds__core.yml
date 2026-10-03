@@ -1,0 +1,24 @@
+version: 2
+seeds:
+  - name: weather_sites
+    description: The 11 Open-Meteo sites the forecaster uses (constants in caiso_dam_estimator.py).
+    config:
+      column_types: {site: varchar, role: varchar, latitude: double, longitude: double, load_weight: double}
+    columns:
+      - name: site
+        data_tests: [unique, not_null]
+      - name: role
+        data_tests:
+          - accepted_values:
+              arguments: {values: [load_city, wind, solar]}
+  - name: evaluation_windows
+    description: Closed reporting windows. Published numbers quote these and nothing else.
+    config:
+      column_types: {window_id: varchar, basis: varchar, start_date: date, end_date: date, description: varchar}
+    columns:
+      - name: window_id
+        data_tests: [unique, not_null]
+      - name: basis
+        data_tests:
+          - accepted_values:
+              arguments: {values: [replay, live, history]}

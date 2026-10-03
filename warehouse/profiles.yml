@@ -1,0 +1,10 @@
+caiso_warehouse:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('CAISO_DUCKDB_PATH', 'caiso.duckdb') }}"   # cwd-relative; cwd is warehouse/
+      schema: main
+      threads: 4
+      settings:
+        TimeZone: UTC   # `settings`, never `config_options`: the latter downloads the ICU extension

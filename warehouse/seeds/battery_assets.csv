@@ -1,0 +1,2 @@
+asset_id,node,power_mw,energy_mwh,rte,cycles_per_day,degradation_usd_mwh,soc0_frac,description
+bess_sp15_100mw_4h,TH_SP15_GEN-APND,100.0,400.0,0.86,1.0,3.0,0.5,The battery_sim.py default battery

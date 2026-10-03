@@ -1,0 +1,20 @@
+version: 2
+models:
+  - name: int_ledger__supply
+    description: Settlement lines of the supply book. Column list and types are the ledger contract (macros/ledger.sql).
+    config:
+      contract: {enforced: true}
+    columns:
+      - {name: book, data_type: varchar}
+      - {name: strategy_id, data_type: varchar}
+      - {name: asset_id, data_type: varchar}
+      - {name: forecast_source, data_type: varchar}
+      - {name: node, data_type: varchar}
+      - {name: ts_utc, data_type: timestamptz}
+      - {name: charge_type, data_type: varchar}
+      - {name: leg, data_type: varchar}
+      - {name: energy_mwh, data_type: double}
+      - {name: price_usd_mwh, data_type: double}
+      - {name: amount_usd, data_type: double}
+      - {name: is_cash, data_type: boolean}
+      - {name: price_status, data_type: varchar}

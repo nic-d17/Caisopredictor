@@ -1,0 +1,16 @@
+version: 2
+seeds:
+  - name: supply_resources
+    config:
+      column_types: {resource_id: varchar, technology: varchar, site: varchar, node: varchar, ac_mw: double, mount: varchar, dc_ac_ratio: double, tilt_deg: double, azimuth_deg: double, hub_height_m: double, rated_speed_ms: double, loss_fraction: double, description: varchar}
+    columns:
+      - name: resource_id
+        data_tests: [unique, not_null]
+      - name: technology
+        data_tests:
+          - accepted_values:
+              arguments: {values: [solar, wind]}
+      - name: site
+        data_tests:
+          - relationships:
+              arguments: {to: ref('weather_sites'), field: site}

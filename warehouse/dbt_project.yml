@@ -1,0 +1,46 @@
+name: caiso_warehouse
+version: "1.0.0"
+config-version: 2
+profile: caiso_warehouse
+require-dbt-version: [">=1.12.0", "<1.13.0"]
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Relative to the process cwd, which is always warehouse/ (dbt-duckdb resolves read_csv and
+  # read_parquet locations against the cwd). `python -m caiso_platform build` passes absolute values.
+  data_dir: "../data"
+  forecasts_dir: "../forecasts"
+  lake_raw_dir: "../lake/raw"
+  derived_dir: "../lake/derived"
+  node: "TH_SP15_GEN-APND"
+  market_tz: "America/Los_Angeles"
+  calendar_start_utc: "2023-01-01 08:00:00+00"   # 00:00 PST on 2023-01-01
+  calendar_end_utc: "2028-01-01 07:00:00+00"     # last hour of 2027-12-31 PST
+  bid_deadline_hour_pt: 10
+  rt_final_after_days: 14   # real-time prices are final this many UTC calendar days after the interval (five business days across a holiday cluster); mirrored by caiso_platform.schemas.RT_FINAL_AFTER_DAYS
+
+models:
+  caiso_warehouse:
+    +persist_docs: {relation: true, columns: true}
+    staging:
+      +materialized: view
+      +schema: staging
+    intermediate:
+      +materialized: view
+      +schema: intermediate
+    marts:
+      +materialized: table
+      +schema: marts
+
+seeds:
+  caiso_warehouse:
+    +schema: seeds
+
+flags:
+  send_anonymous_usage_stats: false

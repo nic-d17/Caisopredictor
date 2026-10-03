@@ -1,0 +1,46 @@
+version: 2
+sources:
+  - name: caiso
+    description: >
+      CAISO extracts committed under data/ by the production forecast loop (the repo is its state
+      store). Read in place at build time; never copied. ts_utc is the interval START in UTC.
+    config:
+      meta:
+        formatter: oldstyle
+    # No freshness block: these caches are refreshed by the forecast loop, not by this project,
+    # and day-ahead series run ahead of "now" while committed data legitimately lags, so a
+    # freshness check here would warn on every run. Freshness is configured on the sources this
+    # project refreshes (caiso_rt, resource_weather).
+    tables:
+      - name: dam_lmp
+        description: OASIS PRC_LMP, market_run_id=DAM, hourly LMP and congestion component at the node.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('data_dir') }}/lmp_{{ var('node') }}.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'lmp': 'DOUBLE', 'mcc': 'DOUBLE'})"
+      - name: load_forecast_2da
+        description: OASIS SLD_FCST, market_run_id=2DA, CAISO-wide (TAC area CA ISO-TAC) load forecast.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('data_dir') }}/load_fc_2da.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'load_fc': 'DOUBLE'})"
+      - name: renewable_forecast_dam
+        description: OASIS SLD_REN_FCST, market_run_id=DAM, SP15 solar and wind forecast.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('data_dir') }}/ren_fc_dam_SP15.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'solar_fc': 'DOUBLE', 'wind_fc': 'DOUBLE'})"
+      - name: gas_index
+        description: OASIS PRC_FUEL, mean of fuel regions FRSCE1 and FRSDG1; hourly rows carrying one value per Pacific day.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('data_dir') }}/gas_socal_citygate.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'gas': 'DOUBLE'})"
+      - name: ghg_allowance
+        description: OASIS PRC_GHG_ALLOWANCE; one row per Pacific day stamped at Pacific midnight.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('data_dir') }}/ghg_allowance.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'ghg': 'DOUBLE'})"
+      - name: outages_daily
+        description: >
+          caiso.com Curtailed and Non-Operational Generators AM report, BA = CISO. ts_utc is the
+          REPORT DATE labelled as UTC midnight, not an instant.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('data_dir') }}/outages_daily.csv', header=true, types={'ts_utc': 'TIMESTAMPTZ', 'outage_mw': 'DOUBLE', 'outage_forced_mw': 'DOUBLE'})"

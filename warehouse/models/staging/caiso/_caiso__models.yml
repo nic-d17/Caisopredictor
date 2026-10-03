@@ -1,0 +1,40 @@
+version: 2
+models:
+  - name: stg_caiso__dam_lmp
+    description: Day-ahead hourly LMP at the configured node; one row per UTC hour.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [node, ts_utc]
+    columns:
+      - name: node
+        description: Settlement location (pricing node or trading hub).
+        data_tests: [not_null]
+      - name: ts_utc
+        description: Interval start, UTC.
+        data_tests: [not_null]
+      - name: lmp_usd_mwh
+        description: Total LMP, $/MWh. Negative prices are real.
+        data_tests: [not_null]
+      - name: mcc_usd_mwh
+        description: Marginal congestion component, $/MWh.
+  - name: stg_caiso__load_forecast_2da
+    columns:
+      - name: ts_utc
+        data_tests: [unique, not_null]
+  - name: stg_caiso__renewable_forecast_dam
+    columns:
+      - name: ts_utc
+        data_tests: [unique, not_null]
+  - name: stg_caiso__gas_index
+    columns:
+      - name: ts_utc
+        data_tests: [unique, not_null]
+  - name: stg_caiso__ghg_allowance
+    columns:
+      - name: opr_date
+        data_tests: [unique, not_null]
+  - name: stg_caiso__outages_daily
+    columns:
+      - name: report_date
+        data_tests: [unique, not_null]

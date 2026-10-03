@@ -1,0 +1,100 @@
+version: 2
+models:
+  - name: dim_hour
+    description: Hour dimension keyed on the UTC interval start.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per UTC hour (interval start)"}
+    constraints:
+      - type: primary_key
+        columns: [ts_utc]
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [opr_date, hour_seq]
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [opr_date, he_caiso]
+    columns:
+      - {name: ts_utc, data_type: timestamptz, constraints: [{type: not_null}], description: '{{ doc("ts_utc") }}'}
+      - {name: ts_pt, data_type: timestamp, description: "Pacific wall clock (naive)."}
+      - {name: opr_date, data_type: date, constraints: [{type: not_null}], description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, data_type: integer, description: '{{ doc("hour_seq") }}'}
+      - {name: he_pt, data_type: integer, description: '{{ doc("he_pt") }}'}
+      - {name: he_caiso, data_type: integer, description: '{{ doc("he_caiso") }}'}
+      - {name: utc_offset_hours, data_type: integer}
+      - {name: is_dst, data_type: boolean}
+      - name: hours_in_day
+        data_type: integer
+        data_tests:
+          - accepted_values:
+              arguments: {values: [23, 24, 25]}
+      - {name: is_dst_transition_day, data_type: boolean}
+      - {name: is_onpeak_he7_22, data_type: boolean}
+      - {name: hour_block, data_type: varchar}
+      - {name: day_of_week_iso, data_type: integer}
+      - {name: month_of_year, data_type: integer}
+      - {name: year, data_type: integer}
+  - name: dim_date
+    description: Pacific operating date dimension.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per Pacific operating date"}
+    constraints:
+      - type: primary_key
+        columns: [opr_date]
+    columns:
+      - {name: opr_date, data_type: date, constraints: [{type: not_null}]}
+      - {name: hours_in_day, data_type: integer}
+      - {name: is_dst_transition_day, data_type: boolean}
+      - {name: day_of_week_iso, data_type: integer}
+      - {name: is_weekend, data_type: boolean}
+      - {name: month_start, data_type: date}
+      - {name: year, data_type: integer}
+      - {name: first_ts_utc, data_type: timestamptz}
+      - {name: last_ts_utc, data_type: timestamptz}
+      - {name: bid_deadline_utc, data_type: timestamptz, description: "10:00 Pacific on the day before opr_date."}
+  - name: fct_dam_prices_hourly
+    description: Day-ahead hub price, one row per node and UTC hour.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per node and UTC hour"}
+    data_tests:
+      - complete_operating_days:
+          arguments:
+            group_by: [node]
+    constraints:
+      - type: primary_key
+        columns: [node, ts_utc]
+    columns:
+      - {name: node, data_type: varchar, constraints: [{type: not_null}]}
+      - name: ts_utc
+        data_type: timestamptz
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_hour'), field: ts_utc}
+      - {name: opr_date, data_type: date}
+      - {name: hour_seq, data_type: integer}
+      - {name: he_pt, data_type: integer}
+      - {name: lmp_usd_mwh, data_type: double}
+      - {name: mcc_usd_mwh, data_type: double}
+  - name: dim_window_day
+    description: >
+      One row per evaluation window and operating date inside it: the bridge every windowed
+      report joins, so the day set of a window is derived once.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per evaluation window and Pacific operating date"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [window_id, opr_date]
+    columns:
+      - {name: window_id, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("window_id") }}'}
+      - {name: basis, data_type: varchar, description: "replay, live or history: which forecast source the window evaluates."}
+      - {name: opr_date, data_type: date, constraints: [{type: not_null}], description: '{{ doc("opr_date") }}'}
+      - {name: start_date, data_type: date}
+      - {name: end_date, data_type: date}
+      - {name: n_days_in_window, data_type: integer, description: "Calendar days from start_date to end_date inclusive."}
+      - {name: is_full_calendar_year, data_type: boolean, description: "True when the window is exactly one calendar year: the only windows on which an annualised figure is published."}

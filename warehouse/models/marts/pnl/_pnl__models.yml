@@ -1,0 +1,86 @@
+version: 2
+models:
+  - name: dim_strategy
+    description: Strategies, sensitivities, baselines and bounds of the three simulated books.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per strategy, sensitivity, baseline or bound"}
+    constraints:
+      - type: primary_key
+        columns: [strategy_id]
+    columns:
+      - {name: strategy_id, data_type: varchar, constraints: [{type: not_null}]}
+      - {name: book, data_type: varchar}
+      - {name: role, data_type: varchar}
+      - {name: is_book_of_record, data_type: boolean}
+      - {name: information_set, data_type: varchar}
+      - {name: band_k, data_type: double}
+      - {name: offer_floor_usd_mwh, data_type: double}
+      - {name: description, data_type: varchar}
+  - name: fct_settlement_hourly
+    description: Unified settlement ledger across the trading, storage and supply books.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per book, strategy, asset, forecast source, hour, charge type and leg"}
+    constraints:
+      - type: primary_key
+        columns: [ledger_id]
+    columns:
+      - {name: ledger_id, data_type: varchar, constraints: [{type: not_null}]}
+      - {name: book, data_type: varchar}
+      - {name: strategy_id, data_type: varchar}
+      - {name: asset_id, data_type: varchar}
+      - {name: forecast_source, data_type: varchar}
+      - {name: node, data_type: varchar}
+      - {name: ts_utc, data_type: timestamptz}
+      - {name: opr_date, data_type: date}
+      - {name: hour_seq, data_type: integer}
+      - {name: he_pt, data_type: integer}
+      - {name: charge_type, data_type: varchar}
+      - {name: leg, data_type: varchar}
+      - {name: energy_mwh, data_type: double}
+      - {name: price_usd_mwh, data_type: double}
+      - {name: amount_usd, data_type: double}
+      - {name: is_cash, data_type: boolean}
+      - {name: is_settled, data_type: boolean}
+      - {name: price_status, data_type: varchar}
+      - {name: strategy_role, data_type: varchar}
+      - {name: is_book_of_record, data_type: boolean}
+      - {name: is_simulated, data_type: boolean}
+  - name: fct_pnl_daily
+    description: Daily PnL by book, strategy, asset and forecast source, rolled up from the ledger.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per operating date, book, strategy, asset and forecast source"}
+    constraints:
+      - type: primary_key
+        columns: [pnl_daily_id]
+    columns:
+      - {name: pnl_daily_id, data_type: varchar, constraints: [{type: not_null}]}
+      - {name: opr_date, data_type: date}
+      - {name: book, data_type: varchar}
+      - {name: strategy_id, data_type: varchar}
+      - {name: asset_id, data_type: varchar}
+      - {name: forecast_source, data_type: varchar}
+      - {name: node, data_type: varchar}
+      - {name: strategy_role, data_type: varchar}
+      - {name: is_book_of_record, data_type: boolean}
+      - {name: n_hours, data_type: integer}
+      - {name: n_lines, data_type: integer}
+      - {name: n_unsettled_lines, data_type: integer}
+      - {name: is_fully_settled, data_type: boolean}
+      - {name: has_provisional_price, data_type: boolean}
+      - name: settlement_status
+        data_type: varchar
+        description: '{{ doc("settlement_status") }}'
+        data_tests:
+          - accepted_values:
+              arguments: {values: [pending, provisional, settled]}
+      - {name: energy_sold_mwh, data_type: double}
+      - {name: energy_bought_mwh, data_type: double}
+      - {name: da_energy_usd, data_type: double}
+      - {name: rt_energy_usd, data_type: double}
+      - {name: market_revenue_usd, data_type: double}
+      - {name: degradation_usd, data_type: double}
+      - {name: net_pnl_usd, data_type: double}
+      - {name: is_simulated, data_type: boolean}

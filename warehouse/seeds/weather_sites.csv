@@ -1,0 +1,12 @@
+site,role,latitude,longitude,load_weight
+los_angeles,load_city,34.05,-118.24,0.34
+san_diego,load_city,32.72,-117.16,0.14
+san_jose,load_city,37.34,-121.89,0.20
+sacramento,load_city,38.58,-121.49,0.16
+fresno,load_city,36.74,-119.79,0.16
+tehachapi,wind,35.10,-118.30,
+altamont,wind,37.73,-121.65,
+san_gorgonio,wind,33.92,-116.55,
+mojave,solar,35.05,-118.15,
+desert_center,solar,33.71,-115.40,
+westlands,solar,36.30,-120.20,

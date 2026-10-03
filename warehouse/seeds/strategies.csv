@@ -1,0 +1,12 @@
+strategy_id,book,role,is_book_of_record,information_set,band_k,offer_floor_usd_mwh,description
+band_fade_k100,trading,strategy,true,forecast,1.0,,Virtual supply 1 MW offered at P90 and virtual demand 1 MW bid at P10
+band_fade_k050,trading,sensitivity,false,forecast,0.5,,Same rule with limits halfway between P50 and the band edges
+band_fade_k000,trading,sensitivity,false,forecast,0.0,,Same rule with both limits at P50
+naive_band_fade,trading,baseline,false,history,1.0,,Same rule with the empirical P10/P90 of the same hour over the trailing 28 delivery days
+always_supply,trading,baseline,false,history,,,1 MW price-taking virtual supply every hour: the unconditional DA-RT premium
+model_p50,storage,strategy,true,forecast,,,Daily LP committed on the forecast P50 and settled at actual DA prices
+naive_recent,storage,baseline,false,history,,,Daily LP committed on the DA prices of the day before delivery
+naive_weekly,storage,baseline,false,history,,,Daily LP committed on the prices of the same day last week
+perfect_foresight,storage,bound,false,actual,,,Daily LP on actual DA prices: an upper bound not a strategy
+curtail_negative,supply,strategy,true,hindcast,,0.0,Deliver simulated generation unless the DA price is below the offer floor
+must_run,supply,baseline,false,hindcast,,,Deliver all simulated generation at any price

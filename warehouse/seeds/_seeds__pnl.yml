@@ -1,0 +1,29 @@
+version: 2
+seeds:
+  - name: strategies
+    description: Every simulated strategy, baseline and bound. Read by the Python producers and by dbt.
+    config:
+      column_types: {strategy_id: varchar, book: varchar, role: varchar, is_book_of_record: boolean, information_set: varchar, band_k: double, offer_floor_usd_mwh: double, description: varchar}
+    columns:
+      - name: strategy_id
+        data_tests: [unique, not_null]
+      - name: book
+        data_tests:
+          - accepted_values:
+              arguments: {values: [trading, storage, supply]}
+      - name: role
+        data_tests:
+          - accepted_values:
+              arguments: {values: [strategy, sensitivity, baseline, bound]}
+  - name: battery_assets
+    config:
+      column_types: {asset_id: varchar, node: varchar, power_mw: double, energy_mwh: double, rte: double, cycles_per_day: double, degradation_usd_mwh: double, soc0_frac: double, description: varchar}
+    columns:
+      - name: asset_id
+        data_tests: [unique, not_null]
+  - name: fee_scenarios
+    config:
+      column_types: {fee_scenario_id: varchar, usd_per_cleared_mwh: double, usd_per_bid_segment: double, description: varchar}
+    columns:
+      - name: fee_scenario_id
+        data_tests: [unique, not_null]

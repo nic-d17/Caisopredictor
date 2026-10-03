@@ -1,0 +1,3 @@
+fee_scenario_id,usd_per_cleared_mwh,usd_per_bid_segment,description
+gross,0.0,0.0,No costs
+fee_100,1.0,0.005,Assumed 1.00 USD per cleared MWh plus the bid segment fee: a haircut inside the DMM 2024 range for virtual supply uplift
