@@ -96,7 +96,8 @@ storage as (
     -- summary holds (it is windowed already: the model's rows on its source's windows, the
     -- baselines on every window). The group key leaves the strategy out, so naive_recent's figure
     -- on the same window and days is the model's baseline. usd_per_kw_year is null off a full
-    -- calendar year and drops out. Storage settles on day-ahead prices: no day is provisional.
+    -- calendar year and drops out; naive_recent's value over itself is zero and is not a metric.
+    -- Storage settles on day-ahead prices: no day is provisional.
     select
         'rpt_storage_strategy_summary' as source_model, strategy_id, measure,
         asset_id || '.' || strategy_id || '.' || window_id as key_path,
@@ -107,6 +108,7 @@ storage as (
     unpivot (value for measure in (
         usd_per_mw_day, usd_per_kw_year, capture_vs_perfect, value_vs_naive_recent_usd))
     where value is not null
+      and not (strategy_id = 'naive_recent' and measure = 'value_vs_naive_recent_usd')
 ),
 
 trading as (
@@ -115,7 +117,9 @@ trading as (
     -- reads live or replay forecasts, the baselines none), so the group key is the window and
     -- the fee scenario: that is how naive_band_fade, settled on the same days, is the strategy
     -- baseline of the model's selection. Every measure is read from the gross scenario, fees and
-    -- net PnL from both scenarios.
+    -- net PnL from both scenarios. always_supply is a price taker that bids every hour: its
+    -- selection, hour-shape term and demand side are zero by construction and are not metrics;
+    -- its premium is the window's unconditional spread, which is what it is published for.
     select
         'rpt_trading_strategy_summary' as source_model, strategy_id, measure,
         strategy_id || '.' || forecast_source || '.' || window_id || '.' || fee_scenario_id
@@ -129,6 +133,8 @@ trading as (
         selection_usd, t_stat_daily_selection, mean_dart_usd_mwh, fees_usd, net_pnl_usd))
     where value is not null
       and (fee_scenario_id = 'gross' or measure in ('fees_usd', 'net_pnl_usd'))
+      and not (strategy_id = 'always_supply' and measure in (
+          'selection_usd', 't_stat_daily_selection', 'hour_shape_usd', 'n_demand_hours'))
 ),
 
 unpivoted as (
@@ -160,9 +166,12 @@ published as (
 
 with_baselines as (
     -- A `measure` baseline is another column of the same source row; a `strategy` baseline is
-    -- the same measure of the named strategy on the same group key (window, asset, year).
+    -- the same measure of the named strategy on the same group key (window, asset, year). The
+    -- baseline strategy's own rows carry none: a figure is not read against itself.
     select
         p.*,
+        p.baseline_kind = 'measure'
+            or (p.baseline_kind = 'strategy' and p.strategy_id <> p.baseline_ref) as has_baseline,
         case p.baseline_kind when 'measure' then m.value when 'strategy' then s.value end
             as baseline_value
     from published p
@@ -181,8 +190,9 @@ select
     cast(b.n_days_in_window as integer) as n_days_in_window,
     cast(coalesce(b.n_days_provisional, 0) as integer) as n_days_provisional,
     b.first_date, b.last_date,
-    case when b.baseline_kind <> 'none' then b.baseline_label end as baseline_label,
-    b.baseline_value, b.caveat, b.source_model,
+    case when b.has_baseline then b.baseline_label end as baseline_label,
+    case when b.has_baseline then b.baseline_value end as baseline_value,
+    b.caveat, b.source_model,
     h.metric_id is not null as is_headline,
     cast(h.display_order as integer) as display_order
 from with_baselines b
