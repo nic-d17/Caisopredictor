@@ -1,0 +1,76 @@
+name: platform-refresh
+
+# A read-only daily refresh of the data platform, after the bid deadline and the usual
+# day-ahead publication (21:30 UTC is 14:30 PDT and 13:30 PST): ingest the fifteen-minute
+# prices into the runner's checkout, audit every registered source, build the warehouse and
+# the static dbt docs, publish the PnL summary to the job summary and the artifacts. Nothing is
+# pushed: the FMM catch-up stays in the runner's checkout and the committed file is refreshed
+# by hand (docs/architecture.md, "Orchestration"). An ingest failure does not fail the job:
+# the build proceeds on the committed data and the summary carries the warning. Only a failed
+# dbt build (an error-severity test) fails the job; source freshness is warn-only.
+
+on:
+  schedule:
+    - cron: "30 21 * * *"   # UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-refresh
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  OMP_NUM_THREADS: "1"
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    # One hung OASIS request can hold the ingest task for its 1,800 s timeout and the build
+    # needs its own time; a shorter limit would paint a slow day red, which the soft-failure
+    # rules exist to prevent.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-platform.txt
+            constraints.txt
+      - run: pip install -r requirements-platform.txt -c constraints.txt
+      - name: Cache dbt packages
+        uses: actions/cache@v4
+        with:
+          path: warehouse/dbt_packages
+          key: dbt-packages-${{ hashFiles('warehouse/package-lock.yml') }}
+      # The Makefile gives the run a private PREFECT_HOME (an ephemeral local API) and unsets
+      # the API variables; they are not set here either, not even to an empty string, which
+      # would make Prefect's events worker fail on every run.
+      - name: Refresh (ingest, audit, build, docs)
+        run: make refresh ARGS="--docs --soft-ingest" PY=python
+      - name: Publish the PnL summary
+        if: always()
+        run: |
+          if [ -f lake/derived/exports/pnl_summary.md ]; then
+            cat lake/derived/exports/pnl_summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No summary was written." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Nothing the production loop stages was touched
+        if: always()
+        run: test -z "$(git add --dry-run forecasts data models daily_loop.sh)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: platform-refresh
+          retention-days: 14
+          path: |
+            lake/derived/exports/
+            lake/derived/_manifest.json
+            lake/derived/run_results_build.json
+            warehouse/target/static_index.html
