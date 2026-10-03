@@ -1,0 +1,161 @@
+version: 2
+sources:
+  - name: resources
+    description: >
+      Simulated resource generation and its registry, landed under lake/derived/resources/ by
+      `python -m caiso_platform facts generation` (gitignored; rebuilt by every build from the
+      committed weather and the supply_resources seed). ts_utc is the hour BEGINNING, like every
+      other hourly fact.
+    config:
+      meta:
+        formatter: oldstyle
+    tables:
+      - name: resource_generation
+        description: Hourly potential AC output per simulated resource, before any curtailment.
+        config:
+          meta:
+            external_location: "read_parquet('{{ var('derived_dir') }}/resources/resource_generation.parquet')"
+      - name: resource_registry
+        description: >
+          One row per simulated resource: origin (portfolio seed or ad hoc run), site and grid
+          cell, weather endpoint and model, the full parameter set as JSON, simulated period
+          and simulator version.
+        config:
+          meta:
+            external_location: "read_parquet('{{ var('derived_dir') }}/resources/resource_registry.parquet')"
+
+  - name: resource_weather
+    description: >
+      Open-Meteo weather behind the simulated resources, committed under
+      lake/raw/resource_weather/ and refreshed by `python -m caiso_platform ingest run
+      --sources resource_wx_solar resource_wx_wind resource_wx_sites`. Values and labels are as
+      received: radiation at stamp T is the mean over the preceding hour (T - 1 h, T];
+      temperature, wind and pressure are instantaneous at T. The simulator reads these files
+      directly; the source exists for its tests and freshness. Weather data by Open-Meteo.com
+      (CC BY 4.0).
+    config:
+      meta:
+        formatter: oldstyle
+    tables:
+      - name: solar
+        description: >
+          Archive API, models=ecmwf_ifs, at the portfolio solar sites: global horizontal, direct
+          normal and diffuse irradiance (W/m2), 2 m temperature (degC) and 10 m wind (m/s).
+        config:
+          loaded_at_field: valid_time_utc
+          freshness:
+            warn_after: {count: 4, period: day}
+          meta:
+            external_location: "read_csv('{{ var('lake_raw_dir') }}/resource_weather/solar.csv', header=true, types={'valid_time_utc': 'TIMESTAMPTZ', 'site': 'VARCHAR', 'shortwave_radiation': 'DOUBLE', 'direct_normal_irradiance': 'DOUBLE', 'diffuse_radiation': 'DOUBLE', 'temperature_2m': 'DOUBLE', 'wind_speed_10m': 'DOUBLE'})"
+        data_tests:
+          - dbt_utils.unique_combination_of_columns:
+              arguments:
+                combination_of_columns: [valid_time_utc, site]
+        columns:
+          - name: valid_time_utc
+            description: Open-Meteo stamp, UTC. For radiation the END of the averaged hour.
+            data_tests: [not_null]
+          - name: site
+            data_tests: [not_null]
+          - name: shortwave_radiation
+            description: Global horizontal irradiance, W/m2, mean of the preceding hour.
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: 0, max_value: 1400}
+          - name: direct_normal_irradiance
+            description: DNI, W/m2, mean of the preceding hour.
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: 0, max_value: 1400}
+          - name: diffuse_radiation
+            description: DHI, W/m2, mean of the preceding hour.
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: 0, max_value: 1400}
+          - name: temperature_2m
+            description: Air temperature at 2 m, degC, instantaneous.
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: -30, max_value: 55}
+          - name: wind_speed_10m
+            description: Wind speed at 10 m, m/s, instantaneous (module cooling).
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: 0, max_value: 60}
+      - name: wind
+        description: >
+          Historical-forecast API, models=gfs_hrrr (3 km), at the portfolio wind sites: 80 m
+          and 10 m wind (m/s), 2 m temperature (degC) and surface pressure (hPa). The only wind
+          source the simulator accepts.
+        config:
+          loaded_at_field: valid_time_utc
+          freshness:
+            warn_after: {count: 4, period: day}
+          meta:
+            external_location: "read_csv('{{ var('lake_raw_dir') }}/resource_weather/wind.csv', header=true, types={'valid_time_utc': 'TIMESTAMPTZ', 'site': 'VARCHAR', 'wind_speed_80m': 'DOUBLE', 'wind_speed_10m': 'DOUBLE', 'temperature_2m': 'DOUBLE', 'surface_pressure': 'DOUBLE'})"
+        data_tests:
+          - dbt_utils.unique_combination_of_columns:
+              arguments:
+                combination_of_columns: [valid_time_utc, site]
+        columns:
+          - name: valid_time_utc
+            data_tests: [not_null]
+          - name: site
+            data_tests: [not_null]
+          - name: wind_speed_80m
+            description: HRRR wind speed at 80 m, m/s, instantaneous; the hub-height input.
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: 0, max_value: 60}
+          - name: wind_speed_10m
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: 0, max_value: 60}
+          - name: temperature_2m
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: -30, max_value: 55}
+          - name: surface_pressure
+            description: Surface pressure, hPa, instantaneous (air density).
+            data_tests:
+              - not_null:
+                  config: {warn_if: ">0", error_if: ">48"}
+              - dbt_utils.accepted_range:
+                  arguments: {min_value: 700, max_value: 1100}
+      - name: sites
+        description: >
+          One row per site and kind: the endpoint and model requested and the grid cell and
+          elevation the API reports for it. No fetch stamp: a refresh that finds nothing new
+          leaves the file byte-identical.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('lake_raw_dir') }}/resource_weather/sites.csv', header=true, types={'site': 'VARCHAR', 'kind': 'VARCHAR', 'endpoint': 'VARCHAR', 'model': 'VARCHAR', 'requested_latitude': 'DOUBLE', 'requested_longitude': 'DOUBLE', 'grid_latitude': 'DOUBLE', 'grid_longitude': 'DOUBLE', 'grid_elevation_m': 'DOUBLE'})"
+        data_tests:
+          - dbt_utils.unique_combination_of_columns:
+              arguments:
+                combination_of_columns: [site, kind]
+        columns:
+          - name: site
+            data_tests: [not_null]
+          - name: kind
+            data_tests:
+              - accepted_values:
+                  arguments: {values: [solar, wind]}
+          - name: model
+            data_tests: [not_null]

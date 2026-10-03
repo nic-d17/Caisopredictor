@@ -1,0 +1,49 @@
+version: 2
+models:
+  - name: stg_resources__generation
+    description: >
+      Hourly potential AC output of every simulated resource (portfolio and ad hoc), MW, before
+      any curtailment; one row per resource and hour beginning. Hours without a day-ahead price
+      remain here and produce no settlement row.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [resource_id, ts_utc]
+    columns:
+      - name: resource_id
+        description: '{{ doc("supply__resource_id") }}'
+        data_tests: [not_null]
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }} Radiation stamped T by Open-Meteo lands here at T - 1 h.'
+        data_tests: [not_null]
+      - name: potential_mw
+        description: Average AC output the plant could deliver in the hour, 0..ac_mw.
+        data_tests: [not_null]
+  - name: stg_resources__registry
+    description: >
+      One row per simulated resource: what was simulated (technology, site, rating, every
+      parameter as JSON), from which weather (endpoint, model, grid cell, elevation), over
+      which period, by which simulator version.
+    columns:
+      - name: resource_id
+        description: '{{ doc("supply__resource_id") }}'
+        data_tests: [unique, not_null]
+      - name: origin
+        description: "`portfolio` (a supply_resources seed row) or `adhoc` (a `simulate` run)."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [portfolio, adhoc]}
+      - name: technology
+        data_tests:
+          - accepted_values:
+              arguments: {values: [solar, wind]}
+      - name: node
+        description: '{{ doc("node") }}'
+      - name: ac_mw
+        description: AC rating (point of interconnection), MW.
+      - name: params_json
+        description: The full resource specification as JSON (mount, tilt, DC/AC ratio, losses, hub height, rated speed, ...).
+      - name: weather_model
+        description: The Open-Meteo model the weather came from (ecmwf_ifs for solar, gfs_hrrr for wind).
+      - name: sim_version
+        description: Version of the simulator that produced the generation.

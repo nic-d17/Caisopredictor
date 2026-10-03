@@ -1,0 +1,77 @@
+version: 2
+models:
+  - name: int_supply__delivered_hourly
+    description: >
+      Simulated generation settled against the day-ahead price: one row per resource, supply
+      strategy and hour that has a DA price (inner join; simulated generation beyond the price
+      history is not a position). Each strategy's offer floor decides delivery: supply delivers
+      when the price is at or above the floor (`price >= floor`, so a zero-price hour is
+      delivered at zero revenue; a null floor delivers everything); the trading book clears on a
+      strict inequality. Curtailment is perfect foresight against the cleared DA price, which is
+      what an offer floor does in the day-ahead market.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [resource_id, strategy_id, ts_utc]
+    columns:
+      - name: resource_id
+        description: '{{ doc("supply__resource_id") }}'
+        data_tests: [not_null]
+      - name: strategy_id
+        description: '{{ doc("strategy_id") }} Supply strategies only (book = supply).'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests: [not_null]
+      - name: node
+        description: '{{ doc("node") }}'
+      - name: potential_mw
+        description: What the plant could have delivered in the hour.
+      - name: delivered_mw
+        description: potential_mw when the DA price is at or above the strategy's floor (or the floor is null), else 0.
+        data_tests: [not_null]
+      - name: curtailed_mw
+        description: potential_mw - delivered_mw.
+      - name: da_lmp_usd_mwh
+        description: Day-ahead hub price of the hour, $/MWh.
+        data_tests: [not_null]
+      - name: offer_floor_usd_mwh
+        description: The strategy's "do not sell below" price; null for must-run.
+
+unit_tests:
+  - name: int_supply__delivered_hourly__floor_cases
+    description: >
+      Price below, at and above a zero floor, and a null floor: supply delivers at price >=
+      floor, so the zero-price hour is delivered, the negative hour curtailed, and must-run
+      delivers everything.
+    model: int_supply__delivered_hourly
+    given:
+      - input: ref('stg_resources__generation')
+        rows:
+          - {resource_id: r1, ts_utc: "2025-06-20 19:00:00+00", potential_mw: 80.0}
+          - {resource_id: r1, ts_utc: "2025-06-20 20:00:00+00", potential_mw: 90.0}
+          - {resource_id: r1, ts_utc: "2025-06-20 21:00:00+00", potential_mw: 70.0}
+          - {resource_id: r1, ts_utc: "2025-06-20 22:00:00+00", potential_mw: 60.0}
+      - input: ref('stg_resources__registry')
+        rows:
+          - {resource_id: r1, origin: adhoc, technology: solar, node: HUB, ac_mw: 100.0}
+      - input: ref('fct_dam_prices_hourly')
+        rows:
+          - {node: HUB, ts_utc: "2025-06-20 19:00:00+00", lmp_usd_mwh: -5.0}
+          - {node: HUB, ts_utc: "2025-06-20 20:00:00+00", lmp_usd_mwh: 0.0}
+          - {node: HUB, ts_utc: "2025-06-20 21:00:00+00", lmp_usd_mwh: 12.5}
+      - input: ref('dim_strategy')
+        rows:
+          - {strategy_id: curtail_negative, book: supply, offer_floor_usd_mwh: 0.0}
+          - {strategy_id: must_run, book: supply, offer_floor_usd_mwh: null}
+          - {strategy_id: model_p50, book: storage, offer_floor_usd_mwh: null}
+    expect:
+      rows:
+        - {resource_id: r1, strategy_id: curtail_negative, ts_utc: "2025-06-20 19:00:00+00", delivered_mw: 0.0, curtailed_mw: 80.0, da_lmp_usd_mwh: -5.0}
+        - {resource_id: r1, strategy_id: curtail_negative, ts_utc: "2025-06-20 20:00:00+00", delivered_mw: 90.0, curtailed_mw: 0.0, da_lmp_usd_mwh: 0.0}
+        - {resource_id: r1, strategy_id: curtail_negative, ts_utc: "2025-06-20 21:00:00+00", delivered_mw: 70.0, curtailed_mw: 0.0, da_lmp_usd_mwh: 12.5}
+        - {resource_id: r1, strategy_id: must_run, ts_utc: "2025-06-20 19:00:00+00", delivered_mw: 80.0, curtailed_mw: 0.0, da_lmp_usd_mwh: -5.0}
+        - {resource_id: r1, strategy_id: must_run, ts_utc: "2025-06-20 20:00:00+00", delivered_mw: 90.0, curtailed_mw: 0.0, da_lmp_usd_mwh: 0.0}
+        - {resource_id: r1, strategy_id: must_run, ts_utc: "2025-06-20 21:00:00+00", delivered_mw: 70.0, curtailed_mw: 0.0, da_lmp_usd_mwh: 12.5}

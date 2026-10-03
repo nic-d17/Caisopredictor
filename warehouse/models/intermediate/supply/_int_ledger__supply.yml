@@ -1,20 +1,27 @@
 version: 2
 models:
   - name: int_ledger__supply
-    description: Settlement lines of the supply book. Column list and types are the ledger contract (macros/ledger.sql).
+    description: >
+      Settlement lines of the supply book: `book = supply`, `asset_id` = the resource,
+      `forecast_source = none`, one `DA_ENERGY` / `generation` line per portfolio resource,
+      supply strategy and hour with `delivered_mw > 0`; `energy_mwh = delivered_mw`,
+      `price_usd_mwh` = the day-ahead hub price, `amount_usd = delivered_mw * price`,
+      `is_cash = true`, `price_status = first_fetch`. Portfolio resources only: an ad hoc
+      `simulate` run never reaches the books. Column list and types are the ledger contract
+      (macros/ledger.sql).
     config:
       contract: {enforced: true}
     columns:
-      - {name: book, data_type: varchar}
-      - {name: strategy_id, data_type: varchar}
-      - {name: asset_id, data_type: varchar}
-      - {name: forecast_source, data_type: varchar}
-      - {name: node, data_type: varchar}
-      - {name: ts_utc, data_type: timestamptz}
+      - {name: book, data_type: varchar, description: '{{ doc("book") }}'}
+      - {name: strategy_id, data_type: varchar, description: '{{ doc("strategy_id") }}'}
+      - {name: asset_id, data_type: varchar, description: '{{ doc("asset_id") }}'}
+      - {name: forecast_source, data_type: varchar, description: '{{ doc("forecast_source") }}'}
+      - {name: node, data_type: varchar, description: '{{ doc("node") }}'}
+      - {name: ts_utc, data_type: timestamptz, description: '{{ doc("ts_utc") }}'}
       - {name: charge_type, data_type: varchar}
       - {name: leg, data_type: varchar}
-      - {name: energy_mwh, data_type: double}
+      - {name: energy_mwh, data_type: double, description: '{{ doc("sign_convention") }}'}
       - {name: price_usd_mwh, data_type: double}
       - {name: amount_usd, data_type: double}
       - {name: is_cash, data_type: boolean}
-      - {name: price_status, data_type: varchar}
+      - {name: price_status, data_type: varchar, description: '{{ doc("price_status") }}'}
