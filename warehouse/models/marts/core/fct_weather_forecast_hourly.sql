@@ -1,9 +1,9 @@
 -- Forecast-vintage weather by valid hour, site and lead, with the site's role and the flag
 -- that marks the k=1 issue vintage: the rows the forecaster actually sees when it issues one
 -- day ahead. Its seam rule, reproduced here: a valid hour whose UTC date is its own Pacific
--- delivery date and whose UTC clock hour is at most 16 takes the lead-1 run (initialised
+-- delivery date and whose UTC clock hour is at most 16 takes the run at lead 1 (initialised
 -- before the issue); every later hour, including the Pacific evening hours whose UTC stamps
--- fall on the next day, takes the lead-2 run.
+-- fall on the next day, takes the run at lead 2.
 select
     w.ts_utc,
     w.site,

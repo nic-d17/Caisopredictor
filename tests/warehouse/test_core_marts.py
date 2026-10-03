@@ -5,6 +5,7 @@ and the TB4 spread against battery_sim.py."""
 import re
 import subprocess
 import sys
+import warnings
 from datetime import date, timedelta
 
 import joblib
@@ -64,7 +65,10 @@ def test_weather_site_dimension_carries_the_seed(warehouse):
 
 def test_oos_selection_window_starts_the_day_after_the_near_bundle_train_end():
     ctx = default_context()
-    bundle = joblib.load(ctx.models_dir / f"dam_{ctx.node}.joblib")
+    with warnings.catch_warnings():
+        # joblib's numpy pickle sets array shapes in place, which numpy 2.5 deprecates.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        bundle = joblib.load(ctx.models_dir / f"dam_{ctx.node}.joblib")
     train_end = pd.Timestamp(bundle["train_end"]).date()
     assert train_end == date(2026, 4, 5)
     windows = read_seed("evaluation_windows").set_index("window_id")
