@@ -17,10 +17,10 @@ Headline rows of [`docs/results.md`](docs/results.md), each measured on a closed
 | Capture of perfect foresight, bess_sp15_100mw_4h model_p50 | 0.955 | yesterday's prices (naive recent): 0.949 | oos_all | 141 |
 | Capture of perfect foresight, bess_sp15_100mw_4h model_p50 | 0.959 | yesterday's prices (naive recent): 0.965 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | Net PnL per kW-year, bess_sp15_100mw_4h perfect_foresight | 46.25 $/kW-yr | yesterday's prices (naive recent): 44.07 $/kW-yr | cy2025 | 363 of 365 |
-| Selection, band_fade_k100 replay gross | $168 | a band from the last 28 days (naive band fade): -$722 | oos_all | 141 |
-| t-statistic of daily selection, band_fade_k100 replay gross | t = 0.33 | a band from the last 28 days (naive band fade): t = -0.42 | oos_all | 141 |
-| Selection, band_fade_k100 live gross | $731 | a band from the last 28 days (naive band fade): -$1,279 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
-| t-statistic of daily selection, band_fade_k100 live gross | t = 1.59 | a band from the last 28 days (naive band fade): t = -0.58 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
+| Selection, band_fade_k100 replay gross | $168 | a four-week price band (naive band fade): -$722 | oos_all | 141 |
+| t-statistic of daily selection, band_fade_k100 replay gross | t = 0.33 | a four-week price band (naive band fade): t = -0.42 | oos_all | 141 |
+| Selection, band_fade_k100 live gross | $731 | a four-week price band (naive band fade): -$1,279 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
+| t-statistic of daily selection, band_fade_k100 live gross | t = 1.59 | a four-week price band (naive band fade): t = -0.58 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | Capacity factor, solar_mojave_100mw curtail_negative 2025 | 0.335 |  | cy2025 | 365 |
 | Shape value factor, solar_mojave_100mw curtail_negative 2025 | 0.422 |  | cy2025 | 365 |
 | Realized price per potential MWh, solar_mojave_100mw curtail_negative 2025 | 16.71 $/MWh | flat day-ahead price: 32.22 $/MWh | cy2025 | 365 |
@@ -29,7 +29,7 @@ Headline rows of [`docs/results.md`](docs/results.md), each measured on a closed
 | P10-P90 band coverage, live k1 | 0.714 |  | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | MAE of the P50, replay k1 | 4.21 $/MWh | same hour on the issue day (naive recent): 4.75 $/MWh | oos_pristine | 43 |
 
-Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 58 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `9f855052e091f8b19f4ff08e02d408ccb4154cbe`).
+Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 58 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `8ef01346db34ed1cebc7b6743e8aeedd952f5506`).
 <!-- results:end -->
 
 Every row above is a row of `marts.rpt_published_metrics`, measured on a closed evaluation window
@@ -49,7 +49,7 @@ calendar year, next to yesterday's prices on the same days.
 **Trading.** The virtual-bid book is a mechanism demonstration on the replay and live days the
 table shows, 1 MW paper positions at the hub before fees and uplift. The headline is selection
 (gross PnL minus the unconditional day-ahead premium and the hour-shape term) with its daily
-t-statistic, read against the same bid rule on a naive 28-day price band. The t-statistics are
+t-statistic, read against the same bid rule on a naive four-week price band. The t-statistics are
 small on both windows: the selection result is a null, which is what a day-ahead price forecast
 that is not a spread forecast should give. Nothing is annualised or scaled by MW.
 
