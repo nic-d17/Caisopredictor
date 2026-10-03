@@ -1,0 +1,54 @@
+version: 2
+models:
+  - name: int_pnl__trading_days
+    description: >
+      The trading book's day set per evaluation window, defined once and read by the trading
+      summary and its tests: the days of the window on which every compared strategy (the
+      window's forecast source plus the baselines) has a fully priced position-day in the
+      spine. The intersection, so that a baseline with a real-time gap on a book-of-record day
+      drops that day for every strategy and `n_days` stays equal across compared rows.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [window_id, opr_date]
+    columns:
+      - name: window_id
+        description: '{{ doc("window_id") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('evaluation_windows'), field: window_id}
+      - name: basis
+        description: "`replay`, `live` or `history`: the forecast source the window compares."
+        data_tests: [not_null]
+      - name: opr_date
+        description: '{{ doc("opr_date") }}'
+        data_tests: [not_null]
+
+  - name: int_pnl__storage_days
+    description: >
+      The storage book's day set per evaluation window and asset, defined once and read by
+      the storage summary and its tests. On replay and live windows: the days on which the
+      book of record (`model_p50` of the window's source) is fully settled, so baselines are
+      compared on the forecast's days. On history windows: the days on which every compared
+      strategy is fully settled.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [window_id, asset_id, opr_date]
+    columns:
+      - name: window_id
+        description: '{{ doc("window_id") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('evaluation_windows'), field: window_id}
+      - name: basis
+        description: "`replay`, `live` or `history`."
+        data_tests: [not_null]
+      - name: asset_id
+        description: '{{ doc("asset_id") }}'
+        data_tests: [not_null]
+      - name: opr_date
+        description: '{{ doc("opr_date") }}'
+        data_tests: [not_null]
