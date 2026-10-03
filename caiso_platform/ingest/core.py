@@ -292,7 +292,7 @@ def _is_no_data(exc: Exception) -> bool:
 
 
 class _Run:
-    """The state of one ingest_one call for a window source."""
+    """The state of one ingest_one call: the stage, the counters, the problems."""
 
     def __init__(self, spec: SourceSpec, ctx: BuildContext, now: datetime, run_id: str):
         self.spec = spec
@@ -388,10 +388,10 @@ class _Run:
         self.quarantined.append(quarantined)
         atomic_write_csv(pd.concat(self.quarantined, ignore_index=True), self.quarantine_path)
 
-    def upsert(self, rows: pd.DataFrame, mode: str) -> UpsertStats:
+    def upsert(self, rows: pd.DataFrame) -> UpsertStats:
         if self.spec.partition == "year":
             return fmm.upsert_rows(self.staged, rows, fetched_at=self.now)
-        compare = list(self.spec.value_columns) if mode == "refetch" else None
+        compare = list(self.spec.value_columns)
         return upsert_csv(self.staged, rows, self.spec.key, compare=compare)
 
     def audit(self) -> list[str]:
@@ -521,7 +521,7 @@ def _window_ingest(
         elif short:
             run.problems.append(f"warn: short {label}: {observed} of {expected} expected rows")
         try:
-            stats = run.upsert(rows, mode)
+            stats = run.upsert(rows)
             counts = _day_counts(spec, run.table())
             if spec.partition == "year":
                 known = _prune_known_gaps(run.staged, run.ctx.node, counts.get((), {}))

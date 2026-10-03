@@ -46,8 +46,8 @@ def test_a_staged_result_that_lost_rows_is_refused_and_the_published_bytes_stay(
     before = path.read_bytes()
     real_upsert = core._Run.upsert
 
-    def truncating_upsert(self, rows, mode):
-        stats = real_upsert(self, rows, mode)
+    def truncating_upsert(self, rows):
+        stats = real_upsert(self, rows)
         staged = self.staged / "2026.csv"
         table = pd.read_csv(staged, dtype=str)
         atomic_write_csv(table.iloc[:-50], staged)  # a writer that lost fifty rows
