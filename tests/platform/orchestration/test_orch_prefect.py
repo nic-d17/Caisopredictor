@@ -1,6 +1,7 @@
 """The Prefect platform flows against the session's ephemeral API: task order, the failure
 policy, the backfill windows, one run through the real ingest core, the summary files."""
 
+import dataclasses
 import json
 from datetime import date, timedelta
 
@@ -139,12 +140,39 @@ def test_a_platform_check_error_follows_the_required_policy(fakes):
     assert state.is_completed() and "resource_wx_sites" in state.message
 
 
-def test_dbt_failure_fails_the_flow(fakes):
+def _run_results(path, *nodes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    results = [
+        {"unique_id": uid, "status": status, "failures": failures, "execution_time": 0.12345}
+        for uid, status, failures in nodes
+    ]
+    path.write_text(json.dumps({"results": results}))
+
+
+def test_dbt_failure_fails_the_flow_naming_the_failed_nodes(fakes, tmp_ctx, tmp_path, monkeypatch):
+    ctx = dataclasses.replace(tmp_ctx, warehouse_dir=tmp_path / "warehouse")
+    monkeypatch.setattr(prefect_flows, "default_context", lambda: ctx)
+    _run_results(
+        ctx.warehouse_dir / "target" / "run_results.json",
+        ("model.caiso_warehouse.dim_hour", "success", None),
+        ("test.caiso_warehouse.not_null_x", "fail", 3),
+    )
     fakes.dbt_rc = 1
     state = refresh()
     assert state.is_failed()
-    assert "dbt" in state.message
+    assert "dbt build exit 1" in state.message and "not_null_x" in state.message
     assert fakes.freshness_calls == 0
+
+
+def test_run_results_rows_read_the_copy_after_success_and_dbt_file_after_failure(tmp_ctx, tmp_path):
+    ctx = dataclasses.replace(tmp_ctx, warehouse_dir=tmp_path / "warehouse")
+    _run_results(ctx.warehouse_dir / "target" / "run_results.json", ("model.x", "error", None))
+    assert prefect_flows._run_results_rows(ctx, 1) == [
+        {"unique_id": "model.x", "status": "error", "failures": None, "execution_time": 0.123}
+    ]
+    assert prefect_flows._run_results_rows(ctx, 0) == []  # no copy of a successful build yet
+    _run_results(ctx.derived_dir / "run_results_build.json", ("model.y", "success", 0))
+    assert [r["unique_id"] for r in prefect_flows._run_results_rows(ctx, 0)] == ["model.y"]
 
 
 def test_unknown_or_external_source_name_raises_before_any_task(fakes):

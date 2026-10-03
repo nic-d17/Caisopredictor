@@ -119,25 +119,25 @@ def build_facts() -> list[dict]:
     return [asdict(r) for r in builder.run_facts(_ctx())]
 
 
-def _run_results_rows(ctx: BuildContext) -> list[dict]:
-    """`unique_id, status, failures, execution_time` of every node of the last dbt build: the
-    copy a successful full build leaves under lake/derived/, else dbt's own file."""
-    for path in (
-        ctx.derived_dir / "run_results_build.json",
-        ctx.warehouse_dir / "target" / "run_results.json",
-    ):
-        if path.exists():
-            body = json.loads(path.read_text())
-            return [
-                {
-                    "unique_id": r.get("unique_id"),
-                    "status": r.get("status"),
-                    "failures": r.get("failures"),
-                    "execution_time": round(r.get("execution_time") or 0.0, 3),
-                }
-                for r in body.get("results", [])
-            ]
-    return []
+def _run_results_rows(ctx: BuildContext, rc: int) -> list[dict]:
+    """`unique_id, status, failures, execution_time` of every node of the dbt build just run:
+    the copy a successful full build leaves under lake/derived/ (`dbt docs generate` overwrites
+    dbt's own file afterwards), or dbt's own file after a failed build, which runs no docs."""
+    path = ctx.warehouse_dir / "target" / "run_results.json"
+    if not rc:
+        path = ctx.derived_dir / "run_results_build.json"
+    if not path.exists():
+        return []
+    body = json.loads(path.read_text())
+    return [
+        {
+            "unique_id": r.get("unique_id"),
+            "status": r.get("status"),
+            "failures": r.get("failures"),
+            "execution_time": round(r.get("execution_time") or 0.0, 3),
+        }
+        for r in body.get("results", [])
+    ]
 
 
 @task(task_run_name="dbt-build", timeout_seconds=1200, cache_policy=NO_CACHE)
@@ -148,7 +148,7 @@ def dbt_build(docs: bool = False) -> list[dict]:
     table artifact; a non-zero exit fails the task naming the failed nodes."""
     ctx = _ctx()
     rc = builder.dbt_build(ctx, docs=docs)
-    rows = _run_results_rows(ctx)
+    rows = _run_results_rows(ctx, rc)
     if rows:
         create_table_artifact(
             key="dbt-build", table=rows, description=f"dbt build exit {rc}: {len(rows)} nodes"
