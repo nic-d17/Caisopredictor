@@ -170,9 +170,10 @@ models:
         data_type: integer
         description: >
           Hours with a position on the day, from the spine: the day's hours (23, 24 or 25)
-          for storage and supply; for the trading book the bid hours, which is 24 for a
-          band-fade day whether or not any bid cleared. It is the number a reader divides
-          dollars by.
+          for storage and supply; for the trading book the bid hours, whether or not any bid
+          cleared: every hour of the day for the baselines, and for a band-fade day every
+          hour whose forecast quantiles rise strictly (24 on most days; 17, 22 or 23 on 15 of
+          474 days to date). It is the number a reader divides dollars by.
         data_tests:
           - dbt_utils.accepted_range:
               arguments: {min_value: 1, max_value: 25}

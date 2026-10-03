@@ -46,7 +46,8 @@ models:
       - name: n_position_hours
         description: >
           Hours with a position on the day: the day's hours for storage and supply, the bid
-          hours for trading (24 for a band-fade day whether or not a bid cleared).
+          hours for trading whether or not a bid cleared (for a band-fade day the hours whose
+          forecast quantiles rise strictly, 24 on most days).
         data_tests:
           - not_null
           - dbt_utils.accepted_range:
