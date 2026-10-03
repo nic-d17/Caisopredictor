@@ -60,7 +60,8 @@ def test_yearly_report_matches_the_pandas_reference(request, fixture):
     report = (
         wh.query(
             "select resource_id, strategy_id, year, n_hours, revenue_usd, value_factor, "
-            "realized_price_usd_per_potential_mwh, capacity_factor from marts.rpt_supply_resource_yearly"
+            "realized_price_usd_per_potential_mwh, capacity_factor "
+            "from marts.rpt_supply_resource_yearly"
         )
         .set_index(["resource_id", "strategy_id", "year"])
         .sort_index()
@@ -112,7 +113,8 @@ def test_daily_pnl_carries_the_supply_revenue(request, fixture):
     assert len(daily) > 0 and (daily["unsettled"] == 0).all()
     yearly = (
         wh.query(
-            "select resource_id, strategy_id, year, revenue_usd from marts.rpt_supply_resource_yearly"
+            "select resource_id, strategy_id, year, revenue_usd "
+            "from marts.rpt_supply_resource_yearly"
         )
         .set_index(["resource_id", "strategy_id", "year"])
         .sort_index()

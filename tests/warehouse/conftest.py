@@ -37,7 +37,9 @@ class Warehouse:
 def _build(ctx, **kwargs):
     from caiso_platform import build
 
-    assert build.build(ctx, **kwargs) == 0, "python -m caiso_platform build failed; see the dbt output"
+    assert build.build(ctx, **kwargs) == 0, (
+        "python -m caiso_platform build failed; see the dbt output"
+    )
     return Warehouse(ctx)
 
 

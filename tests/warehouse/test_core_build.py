@@ -12,7 +12,6 @@ import os
 
 import pandas as pd
 import pytest
-
 from core_steady import newest_issue_day
 
 pytestmark = pytest.mark.warehouse
@@ -38,7 +37,9 @@ def test_hour_dimension_covers_five_years_with_dst_days(warehouse):
 def test_dam_prices_match_the_committed_cache_row_for_row(warehouse):
     ctx = warehouse.ctx
     cache = pd.read_csv(ctx.data_dir / f"lmp_{ctx.node}.csv")
-    mart = warehouse.query("select count(*) as n, sum(lmp_usd_mwh) as s from marts.fct_dam_prices_hourly")
+    mart = warehouse.query(
+        "select count(*) as n, sum(lmp_usd_mwh) as s from marts.fct_dam_prices_hourly"
+    )
     assert mart["n"].iloc[0] == len(cache)
     assert mart["s"].iloc[0] == pytest.approx(cache["lmp"].sum(), rel=1e-12)
 
@@ -53,7 +54,8 @@ def test_daily_pnl_table_carries_the_contract_columns(warehouse):
 def test_window_days_cover_every_window_exactly(warehouse):
     rows = warehouse.query(
         "select window_id, count(*) as n, any_value(n_days_in_window) as expected, "
-        "any_value(is_full_calendar_year) as full_year from marts.dim_window_day group by 1 order by 1"
+        "any_value(is_full_calendar_year) as full_year "
+        "from marts.dim_window_day group by 1 order by 1"
     )
     assert (rows["n"] == rows["expected"]).all()
     assert set(rows[rows["full_year"]]["window_id"]) == {"cy2024", "cy2025"}
