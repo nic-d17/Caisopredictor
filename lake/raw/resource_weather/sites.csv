@@ -1,0 +1,5 @@
+site,kind,endpoint,model,requested_latitude,requested_longitude,grid_latitude,grid_longitude,grid_elevation_m
+desert_center,solar,https://archive-api.open-meteo.com/v1/archive,ecmwf_ifs,33.71,-115.4,33.70826,-115.378876,280.0
+mojave,solar,https://archive-api.open-meteo.com/v1/archive,ecmwf_ifs,35.05,-118.15,35.043934,-118.16794,831.0
+san_gorgonio,wind,https://historical-forecast-api.open-meteo.com/v1/forecast,gfs_hrrr,33.92,-116.55,33.92823,-116.53869,259.0
+tehachapi,wind,https://historical-forecast-api.open-meteo.com/v1/forecast,gfs_hrrr,35.1,-118.3,35.099304,-118.28916,1285.0
