@@ -1,13 +1,15 @@
 """python -m caiso_platform report --write | --check
 
 Every published number travels through here. `--write` reads `marts.rpt_published_metrics` from
-the built warehouse and writes `docs/results.json` (full precision), renders `docs/results.md`
-and the README results block from that JSON, and exports the dashboard bundle under
-`lake/derived/exports/`. `--check` recomputes the metrics from the current warehouse, compares
-them with the committed JSON by metric id under one tolerance per unit, compares the platform
-and windows blocks exactly, and re-renders both pages from the committed JSON, which must match
-the files. The `generated` block (data commit, build time, data-through stamps) is rendered and
-never compared: it differs on every build.
+the built warehouse and writes `docs/results.json` (numbers at twelve significant digits: far
+beyond every tolerance and the display precision, and short of the last bits of a double, which
+DuckDB's parallel aggregation order changes from one build of the same commit to the next),
+renders `docs/results.md` and the README results block from that JSON, and exports the
+dashboard bundle under `lake/derived/exports/`. `--check` recomputes the metrics from the
+current warehouse, compares them with the committed JSON by metric id under one tolerance per
+unit, compares the platform and windows blocks exactly, and re-renders both pages from the
+committed JSON, which must match the files. The `generated` block (data commit, build time,
+data-through stamps) is rendered and never compared: it differs on every build.
 """
 
 from __future__ import annotations
@@ -183,6 +185,9 @@ def _rows(con, sql: str, params: Sequence = ()) -> list[dict]:
     return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
 
 
+JSON_DIGITS = 12  # significant digits of a published number in results.json
+
+
 def _jsonable(value):
     if isinstance(value, datetime):
         return value.strftime("%Y-%m-%d %H:%M UTC")
@@ -190,8 +195,10 @@ def _jsonable(value):
         return value.isoformat()
     if isinstance(value, Decimal):
         value = float(value)
-    if isinstance(value, float) and math.isnan(value):
-        raise ValueError("NaN is not a number the report can publish")
+    if isinstance(value, float):
+        if math.isnan(value):
+            raise ValueError("NaN is not a number the report can publish")
+        return float(f"{value:.{JSON_DIGITS}g}")
     return value
 
 
@@ -366,10 +373,10 @@ def render_results_md(results: dict) -> str:
         "# Results",
         "",
         "Every number on this page is a row of `marts.rpt_published_metrics`. `make report` "
-        "(`python -m caiso_platform report --write`) writes `docs/results.json` at full precision "
-        "and renders this page from it; `make report-check` recomputes every row from the current "
-        "warehouse and compares it with the JSON under one tolerance per unit, then re-renders "
-        "this page and the README block and requires them to match.",
+        "(`python -m caiso_platform report --write`) writes `docs/results.json` (twelve "
+        "significant digits) and renders this page from it; `make report-check` recomputes every "
+        "row from the current warehouse and compares it with the JSON under one tolerance per "
+        "unit, then re-renders this page and the README block and requires them to match.",
         "",
         _platform_sentence(results),
         "",

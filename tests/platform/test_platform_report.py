@@ -612,6 +612,23 @@ def test_dashboard_export_carries_the_keys_the_dashboard_reads(tiny_ctx):
     json.dumps(bundle, allow_nan=False)
 
 
+def test_results_json_numbers_carry_twelve_significant_digits(tiny_ctx):
+    """The last bits of a double differ between two builds of the same commit (parallel
+    aggregation order), so the JSON stops at twelve significant digits and a regeneration
+    diffs only on real changes."""
+    import duckdb
+
+    con = duckdb.connect(str(tiny_ctx.duckdb_path))
+    con.execute(
+        "update marts.rpt_published_metrics set value = 6.104103802083334,"
+        " baseline_value = 49093.709922286514 where section = 'forecast'"
+    )
+    con.close()
+    (row,) = [m for m in report.read_metrics(tiny_ctx) if m["section"] == "forecast"]
+    assert (row["value"], row["baseline_value"]) == (6.10410380208, 49093.7099223)
+    assert report.compare_metrics([row], report.read_metrics(tiny_ctx)[:1]) == []
+
+
 def test_results_json_is_valid_json_without_nan(tiny_ctx, tmp_path):
     import duckdb
 
