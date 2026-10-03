@@ -1,6 +1,7 @@
 """The forecast marts against independent computations: the replay skill row against pandas
 over the replay CSV, the live day count against the build's own issue table and price mart,
-and the pending-day rule on both data states. Every assertion is a property of one build."""
+and the newest issue day pending until its prices are in, on whichever data state each build
+saw. Every assertion is a property of one build and reads its expectation from that build."""
 
 import pandas as pd
 import pytest
@@ -114,34 +115,53 @@ def test_live_rows_exclude_untagged_late_and_reissue_files(warehouse):
     assert len(ineligible) > 0 and not set(ineligible) & set(present)
 
 
-def test_newest_issue_day_is_pending_on_the_morning_state(warehouse_steady):
-    ctx = warehouse_steady.ctx
-    d = newest_issue_day(ctx.forecasts_dir, ctx.node)
-    hourly = warehouse_steady.query(
-        "select count(*) as n, count(actual_usd_mwh) as priced, "
-        "bool_or(is_skill_eligible) as eligible from marts.fct_forecast_error_hourly "
-        f"where forecast_source = 'live' and opr_date = date '{d}'"
-    ).iloc[0]
-    assert hourly["n"] == len(pt_day_hours_utc(d)) and hourly["priced"] == 0
-    assert not hourly["eligible"]
-    daily = warehouse_steady.query(
-        f"select count(*) as n from marts.fct_forecast_error_daily where opr_date = date '{d}'"
+@BOTH_BUILDS
+def test_newest_issue_day_is_pending_until_priced_and_scored_once_priced(request, fixture):
+    """The newest issued forecast's day, on whichever data state the build saw. An issue that
+    is not position-eligible (late, untagged, k=2) has no live rows. An eligible issue has a
+    live error row for every hour of its day, an actual only where that hour has a day-ahead
+    price, and a daily row only once every hour has one: pending after a morning issue (the
+    morning state, and the committed files on every ordinary day), scored after a late
+    scoring-only run. Eligibility and the priced hours are read from the build's own issue
+    table and price mart, never from the other build."""
+    wh = request.getfixturevalue(fixture)
+    node = wh.ctx.node
+    d = newest_issue_day(wh.ctx.forecasts_dir, node)
+    hours = len(pt_day_hours_utc(d))
+    issue = wh.query(
+        "select is_position_eligible from intermediate.int_forecasts__issues "
+        f"where node = '{node}' and target_date = date '{d}' and not is_reissue_file"
+    )
+    assert len(issue) == 1
+    eligible = bool(issue["is_position_eligible"].iloc[0])
+    priced = wh.query(
+        "select count(*) as n from marts.fct_dam_prices_hourly "
+        f"where node = '{node}' and opr_date = date '{d}'"
     )["n"].iloc[0]
-    assert daily == 0
-    # The day is outside every window, so no skill row depends on it.
+    hourly = wh.query(
+        "select count(*) as n, count(actual_usd_mwh) as priced, "
+        "count(*) filter (where is_skill_eligible) as skill_eligible "
+        "from marts.fct_forecast_error_hourly "
+        f"where forecast_source = 'live' and node = '{node}' and opr_date = date '{d}'"
+    ).iloc[0]
+    daily = wh.query(
+        "select count(*) as n from marts.fct_forecast_error_daily "
+        f"where forecast_source = 'live' and node = '{node}' and opr_date = date '{d}'"
+    )["n"].iloc[0]
+    if fixture == "warehouse_steady":
+        # The morning state cuts the price cache at 00:00 Pacific of d: pending by construction.
+        assert priced == 0
+    if not eligible:
+        assert hourly["n"] == 0 and daily == 0
+    elif priced < hours:  # pending: the morning state, and every morning snapshot
+        assert hourly["n"] == hours and hourly["priced"] == priced == hourly["skill_eligible"]
+        assert daily == 0
+    else:  # scored: the late scoring-only state
+        assert hourly["n"] == hours and hourly["priced"] == hours == hourly["skill_eligible"]
+        assert daily == 1
+    # The day is outside every window, so no skill row depends on which branch applied.
     windows = read_seed("evaluation_windows")
     assert (pd.to_datetime(windows["end_date"]).dt.date < d).all()
-
-
-def test_newest_issue_day_is_scored_on_the_committed_state(warehouse):
-    ctx = warehouse.ctx
-    d = newest_issue_day(ctx.forecasts_dir, ctx.node)
-    daily = warehouse.query(
-        "select n_hours, mae_usd_mwh from marts.fct_forecast_error_daily "
-        f"where forecast_source = 'live' and opr_date = date '{d}'"
-    )
-    assert len(daily) == 1 and daily["n_hours"].iloc[0] == len(pt_day_hours_utc(d))
-    assert daily["mae_usd_mwh"].iloc[0] >= 0
 
 
 @BOTH_BUILDS
