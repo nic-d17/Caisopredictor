@@ -5,9 +5,9 @@ the built warehouse and writes `docs/results.json` (full precision), renders `do
 and the README results block from that JSON, and exports the dashboard bundle under
 `lake/derived/exports/`. `--check` recomputes the metrics from the current warehouse, compares
 them with the committed JSON by metric id under one tolerance per unit, compares the platform
-block exactly, and re-renders both pages from the committed JSON, which must match the files.
-The `generated` block (data commit, build time, data-through stamps) is rendered and never
-compared: it differs on every build.
+and windows blocks exactly, and re-renders both pages from the committed JSON, which must match
+the files. The `generated` block (data commit, build time, data-through stamps) is rendered and
+never compared: it differs on every build.
 """
 
 from __future__ import annotations
@@ -131,6 +131,36 @@ def compare_metrics(expected: list[dict], actual: list[dict]) -> list[str]:
         for field in EXACT_FIELDS:
             if e.get(field) != a.get(field):
                 problems.append(f"{mid}: {field} {e.get(field)!r} -> {a.get(field)!r}")
+    return problems
+
+
+WINDOW_FIELDS = ("basis", "start_date", "end_date", "description")
+
+
+def compare_windows(expected: list[dict], actual: list[dict]) -> list[str]:
+    """The windows block of the committed results.json against the one the warehouse's seed
+    gives the same metrics: the table that tells a reader what a window id means and when it
+    closes is published text too, so a reworded description, a moved bound or a window that no
+    longer exists is a difference. One line per differing window."""
+    exp = {w["window_id"]: w for w in expected}
+    act = {w["window_id"]: w for w in actual}
+    problems = [
+        f"windows block, {wid}: in results.json but not in the warehouse"
+        for wid in sorted(set(exp) - set(act))
+    ]
+    problems += [
+        f"windows block, {wid}: in the warehouse but not in results.json"
+        for wid in sorted(set(act) - set(exp))
+    ]
+    for wid in sorted(set(exp) & set(act)):
+        for field in WINDOW_FIELDS:
+            if exp[wid].get(field) != act[wid].get(field):
+                problems.append(
+                    f"windows block, {wid}: {field} {exp[wid].get(field)!r}"
+                    f" -> {act[wid].get(field)!r}"
+                )
+    if not problems and list(exp) != list(act):
+        problems.append("windows block: the same windows in a different order")
     return problems
 
 
@@ -671,10 +701,12 @@ def check(ctx: BuildContext, docs_dir: Path, readme: Path) -> int:
     committed = json.loads(path.read_text())
     if not ctx.duckdb_path.exists():
         raise SystemExit(f"{ctx.duckdb_path} is missing: run `make warehouse` first")
-    problems = compare_metrics(committed["metrics"], read_metrics(ctx))
+    actual = read_metrics(ctx)
+    problems = compare_metrics(committed["metrics"], actual)
     platform = platform_block(ctx)
     if platform != committed["platform"]:
         problems.append(f"platform block {committed['platform']} -> {platform}")
+    problems += compare_windows(committed.get("windows", []), windows_block(ctx, actual))
     md = docs_dir / "results.md"
     rendered = render_results_md(committed)
     if not md.exists() or md.read_text() != rendered:
@@ -693,7 +725,7 @@ def check(ctx: BuildContext, docs_dir: Path, readme: Path) -> int:
         return 1
     print(
         f"[report] {len(committed['metrics'])} metrics match {path} within their tolerances; the "
-        f"platform block matches; {md.name} and the README block are current"
+        f"platform and windows blocks match; {md.name} and the README block are current"
     )
     return 0
 

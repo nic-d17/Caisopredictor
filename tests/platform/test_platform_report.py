@@ -150,6 +150,34 @@ def test_compare_metrics_treats_a_lost_baseline_as_a_difference():
     assert report.compare_metrics(expected, actual) == ["f.a.mae: baseline_value 2.0 -> None"]
 
 
+def _window(window_id, **extra):
+    row = {
+        "window_id": window_id,
+        "basis": "replay",
+        "start_date": "2026-07-13",
+        "end_date": "2026-08-24",
+        "description": "d",
+    }
+    row.update(extra)
+    return row
+
+
+def test_compare_windows_flags_a_moved_reworded_missing_or_extra_window():
+    expected = [_window("a"), _window("b"), _window("c")]
+    actual = [_window("a", end_date="2026-12-31", description="stale"), _window("b"), _window("d")]
+    assert report.compare_windows(expected, actual) == [
+        "windows block, c: in results.json but not in the warehouse",
+        "windows block, d: in the warehouse but not in results.json",
+        "windows block, a: end_date '2026-08-24' -> '2026-12-31'",
+        "windows block, a: description 'd' -> 'stale'",
+    ]
+    assert report.compare_windows(expected, expected) == []
+    assert report.compare_windows(expected, expected[::-1]) == [
+        "windows block: the same windows in a different order"
+    ]
+    assert report.compare_windows([], []) == []
+
+
 # ---------------------------------------------------------------------------------------------
 # Rendering
 
@@ -453,6 +481,25 @@ def test_write_then_check_round_trips_and_check_fails_on_a_changed_value(
         "forecast.live.k1.w.mae: value 6.2 -> 6.1 (tolerance 0.01 usd_per_mwh)"
         in capsys.readouterr().out
     )
+
+
+def test_check_fails_when_the_seed_no_longer_says_what_the_windows_table_says(
+    tiny_ctx, tmp_path, capsys
+):
+    """A reworded description or a moved bound in evaluation_windows after --write: the pages
+    still render from the committed JSON, so only the comparison with the seed can notice."""
+    import duckdb
+
+    docs, readme = tmp_path / "docs", tmp_path / "README.md"
+    assert report.write(tiny_ctx, docs, readme) == 0
+    assert report.check(tiny_ctx, docs, readme) == 0
+    con = duckdb.connect(str(tiny_ctx.duckdb_path))
+    con.execute("update seeds.evaluation_windows set description = 'changed' where window_id = 'w'")
+    con.close()
+    assert report.check(tiny_ctx, docs, readme) == 1
+    out = capsys.readouterr().out
+    assert "[report] 1 difference(s) against" in out
+    assert "windows block, w: description 'two days' -> 'changed'" in out
 
 
 def test_check_reports_a_stale_rendered_page_with_a_diff(tiny_ctx, tmp_path, capsys):
