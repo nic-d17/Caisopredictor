@@ -163,6 +163,239 @@ day stays a pending day outside every window.
 
 ## Ingest
 
+### The source registry
+
+`caiso_platform/ingest/registry.py` lists thirteen sources in one table. Four are platform
+sources under `lake/raw/`, written by exactly one path, `ingest_one`: `fmm_lmp` (windowed,
+OASIS, required), `resource_wx_solar` and `resource_wx_wind` (windowed, Open-Meteo) and
+`resource_wx_sites` (a snapshot, replaced whole). Nine are external: the caches the forecast
+loop writes under `data/` on the issue path (`lmp_dam`, `gas`, `ghg`, `load_fc`, `ren_fc`,
+`outages`, `weather_prevrun`, `weather_history`, `weather_histfcst`). The platform audits them
+with `check_one` and never writes them; `ingest_one` refuses them by name, so the forecast loop
+stays the only writer of its own state store. Each spec names the file, the time column and
+key, the grid step (`15min`, `1h`, `1D`, or `pt_day` for business-day data), the chunk size, the
+default start, the default end offset from the current UTC date, a freshness bar, and the
+fetcher as a dotted path imported at call time.
+
+### Backfill semantics
+
+`python -m caiso_platform ingest run --sources NAME [--start D] [--end D] [--mode missing|refetch]
+[--lookback-days N] [--no-promote]`. Dates are UTC, `end` exclusive; `end` defaults to today
+plus the source's offset (+1 for FMM: the current day is requested and OASIS returns what it
+has published so far). `missing` requests only the chunks of the range with a complete UTC day
+that is not fully present and not a known gap, so a second identical run makes zero requests and
+an interior hole is repaired, whether it lies inside one chunk or across several. `refetch`
+requests every chunk and upserts; rows of the fetch win on the key, a row counts as changed when
+a price component changed, and `fetched_at_utc` moves on every row touched. Without `--start`,
+`refetch` begins at `refetch_start`: the earliest of the first UTC date still holding a
+provisional row, the day after the last complete day, and `end - 16` (`--lookback-days`); the
+two weather files, which carry no fetch stamp, use the last two rules.
+
+### Write, audit, publish, per chunk
+
+`ingest_one` copies the dataset to `lake/derived/_stage/<run>/`, fetches one chunk into the
+copy, runs `check_one` on it, and replaces the published files atomically only when the audit
+holds no error; then the next chunk. A failed audit, an exception or a timeout leaves the
+published files as the previous chunk left them, and a rerun fetches only what is still
+missing. FMM history is fetched newest first so the chunks that matter most land first; chunks
+that touch or follow the file's last day are fetched oldest first so the file grows
+contiguously. OASIS requests are spaced by at least 5 s in the process, across sources.
+
+A chunk that returns fewer intervals than its complete days x 96 is halved (25, 12, 6, 3, 1 days)
+and retried until the walk finds the short day; a one-day chunk still short after one retry is
+accepted and recorded in `lake/raw/fmm_lmp/known_gaps.csv`, which `missing` mode never requests
+again and `refetch` does, and the chunk size then goes back to 25 days. The size stays reduced
+only when a longer request was refused or came back a whole day short, the mark of a range limit
+rather than a gap. A backward walk that meets an OASIS error document on its requested start
+day, with nothing older in the file, records that day as the retention edge and stops; an error
+document anywhere else (the daily refresh during an outage, a day inside the data, a day inside
+the requested range) fails the run naming the chunk, because the request function does not
+expose the error code and only the position tells the edge from an outage. The audit of a
+chunk judges the chunk's own days; a short day elsewhere in the file is a warning on the run and
+an error for `ingest check`, which a `missing` run over the hole repairs. Intervals that lack a
+component or break `LMP = MCE + MCC + MCL + MGHG` (to 1e-4, at the published precision) are
+quarantined to `lake/derived/_quarantine/`, counted, and leave their day a known gap until a
+refetch fills it; a chunk with more than 1 % quarantined intervals is refused.
+
+### The audit
+
+`ingest check [--sources ...]` exits 1 on an error; a `warn:` item never fails. File present and
+non-empty; header equals the registry (the three wide weather caches: time column only); time
+column parses as tz-aware UTC; unique and sorted on the key; no gap on the expected grid in the
+trailing 45 days (per site over its whole range for the long weather files, which must also
+share their last stamp); GHG one row per Pacific date; outages at most 2 missing report days in
+the trailing 30; FMM 96 intervals on every complete UTC day of the trailing 45 (during an
+ingest, only the days of the chunk just landed can fail; the newest day is partial by
+construction; a known gap is a warning) and the component identity on every row; the row count
+did not shrink against the published file; freshness against the source's bar (warning only).
+
+### Provisional and final
+
+Real-time prices are provisional for five business days. A row is final when the UTC date of
+the fetch that last confirmed it is at least `rt_final_after_days` (14) after the interval's UTC
+date, in `fct_fmm_prices_15min` and in `refetch_start` alike; dates, not instants, so a refresh
+at a fixed time of day settles whole days. Because the refetch start is driven by the data,
+refreshes weeks apart and a daily job both converge: no interval older than 16 days stays
+provisional (a fake-clock test runs 30 daily refreshes and two 18 days apart). An hour with
+fewer than four intervals has no real-time price and is `missing`, never zero.
+
+### Refreshing and committing FMM by hand
+
+`python -m caiso_platform ingest run --sources fmm_lmp --mode refetch` (one or two requests on a
+file refreshed daily), `python -m caiso_platform ingest check --sources fmm_lmp`, `make
+warehouse`, then `git add lake/raw/fmm_lmp && git commit`. A refresh rewrites the current
+year's file (about 2.4 MB) and moves `fetched_at_utc`; `git diff --stat` shows the vintage
+change. A refresh that ends `ok=False` with `OASIS returned an error document` on a one-day
+chunk is an outage (or, for a backfill, the retention edge reached mid-range): rerun it later;
+nothing was written and no gap was recorded. A backfill meant to end at the edge starts at the
+edge day, `--start 2023-08-01` today. After any change to `lake/raw/fmm_lmp/` that is not an
+upsert through `ingest run` (a branch switch, a revert): `make clean`, or `python -m
+caiso_platform dbt -- build --select fct_fmm_prices_15min --full-refresh`.
+
+What the files hold: OASIS `PRC_RTPD_LMP` version 3, `market_run_id=RTPD`, node
+`TH_SP15_GEN-APND`, from 2023-08-01, 25-day requests, one file per UTC year under
+`lake/raw/fmm_lmp/TH_SP15_GEN-APND/`, no gap. OASIS retains about 39 months and the window rolls
+daily, so the files are committed: the clean-clone build is offline.
+
 ## Orchestration
+
+### Two pipelines that share files and nothing else
+
+The **serving pipeline** is unchanged: `flows.py:caiso_daily_loop` on Prefect Cloud at 08:40
+and 09:20 Pacific, with `.github/workflows/daily.yml` as backup and alarm. Sync, score, issue,
+publish, check. No task runs before or after `publish()`, `flows.py` imports nothing from the
+platform, and no dbt, DuckDB or analytics import is reachable from it. The forecaster ingests
+its own nine inputs on the issue path; the platform audits them.
+
+The **platform pipeline** runs after the issue window, reads the committed files and never
+pushes: ingest what production does not (the four platform sources), audit every registered
+source, produce the derived facts, `dbt build`, publish a summary. "One task per data source" is
+met here, not by editing the production flow: production's ingest happens inside `predict`, and
+splitting it would change the issue path.
+
+```mermaid
+timeline
+    title One day of the two pipelines
+    08:40 PT : serving pipeline issues the forecast for D+1 (Prefect Cloud; 09:20 retry; GitHub Actions backup)
+    10:00 PT : day-ahead bid deadline
+    about 13:00 PT : day-ahead results for D+1 published; scored by the next morning's loop
+    21:30 UTC, 14:30 PDT or 13:30 PST : platform refresh, fixed in UTC : FMM through the current UTC day, so Pacific day D-1 is complete : audit of the thirteen sources, facts, dbt build, summary
+```
+
+### The Prefect flows
+
+`caiso_platform/orchestration/prefect_flows.py` holds two flows, run through `make refresh
+ARGS="..."` and `make backfill ARGS="..."` (the Makefile gives every run a private
+`PREFECT_HOME` and no API variables, so they go to an ephemeral local API).
+
+| flow | parameters | what it does |
+|---|---|---|
+| `platform-refresh` (timeout 3,600 s) | `end`, `lookback_days`, `sources` (default: the four platform sources; an unknown or external name raises before any task), `ingest`, `build`, `docs`, `soft_ingest` | one `ingest_source` per platform source, `mode="refetch"` from `refetch_start` for the window sources and a whole-table replace for the snapshot; `check_source` for all thirteen; `build_facts`, `dbt_build`, `dbt_source_freshness`, `publish_summary` |
+| `platform-backfill` (timeout 21,600 s) | `start`, `end`, `sources` (window sources only), `mode`, `build` | one `ingest_source` per `chunk_windows` window of `[start, end)`, visible progress and the natural retry unit; a window that fails stops its source and the next source still runs; with `build`, the build tasks and the summary |
+
+| task | run name | retries / delay / timeout | body |
+|---|---|---|---|
+| `ingest_source` | `ingest-<source>`, backfill `ingest-<source>-<window start>` | 1 / 60 s / 1,800 s | `core.ingest_one`; fails when the result is not `ok`. The request helpers already retry four times inside, so one more would multiply a dead OASIS; no result cache, since a cache hit would skip the file write while reporting success |
+| `check_source` | `check-<source>`, one per registered source | 0 / - / 120 s | `core.check_one` on the published file; a platform source with an error-severity problem fails the task; an external source reports (the forecast loop owns the file) and the summary carries the problems |
+| `build_facts` | `build-facts` | 0 / - / 900 s | `build.run_facts`; deterministic, a retry cannot help |
+| `dbt_build` | `dbt-build` | 0 / - / 1,200 s | `build.dbt_build` (deps if missing, build, run-results copy, docs, manifest timings); the `dbt-build` table artifact from the run results; a non-zero exit fails the task naming the failed nodes |
+| `dbt_source_freshness` | `dbt-source-freshness` | 0 | `dbt source freshness`; warn-only, never fails |
+| `publish_summary` | `publish-summary` | 0 | `lake/derived/exports/ingest_summary.json` (one object per source) and `pnl_summary.md` (data-through per price source, the last 14 operating dates of the book-of-record strategies with their settlement status, every warning); the `ingest-summary` table artifact |
+
+Sources run in a plain sequential loop with `return_state=True`, never `.map`: OASIS wants
+spaced requests (the core's throttle, not a concurrency limit), a task timeout interrupts
+blocking code on the main thread only, and a flow that merely waits on futures ends green with
+failed tasks inside. Every state is inspected.
+
+**Failure policy.** The flow ends `Failed` when a required source (`fmm_lmp`) failed its ingest
+or its audit, or when the dbt build failed; it ends `Completed` with a message (state name
+`CompletedWithWarnings`) naming an optional source that failed and every external source whose
+audit reported a problem; a clean run ends `Completed` with a one-line count. Never a silent
+green. With `soft_ingest` (the scheduled read-only job, where a flaky OASIS must not paint the
+day red) a failed required source is downgraded to the same message, the build proceeds on the
+committed data and the summary carries the warning. A dbt failure always fails the flow. The
+summary files are written whichever way the run ends, so the job summary says what happened.
+
+**Where dbt runs, and why as a subprocess.** By hand (`make warehouse`), in the `platform` job of
+`ci.yml`, as the `dbt-build` task of `platform-refresh`, as `build_warehouse` in the Flyte
+variant, and in the ad hoc simulator build; always through `build.dbt_build`, never inside
+`caiso_daily_loop`, never before an issue, never as parallel tasks against one DuckDB file, and
+no production requirement file installs it. dbt-duckdb resolves its relative paths against the
+process cwd, so the only form immune to the caller's cwd is a subprocess with cwd =
+`warehouse/`; the child releases the DuckDB lock when it exits, dbt's global state and logging
+stay out of the flow process, and the flows module imports without dbt installed.
+
+**Isolation from Prefect Cloud is enforced, not assumed.** A logged-in profile under `~/.prefect`
+supplies a Cloud URL and key to any process that imports Prefect without an explicit home. The
+Makefile exports a private `PREFECT_HOME` under the gitignored `lake/derived/` and unexports
+`PREFECT_API_URL` and `PREFECT_API_KEY` for every recipe; `tests/conftest.py` isolates the test
+session at import time; and `caiso_platform/orchestration/__init__.py` points a bare interpreter
+at a fresh temporary home before Prefect is imported unless `PREFECT_HOME` or `PREFECT_API_URL`
+is already set or `CAISO_PLATFORM_USE_PREFECT_PROFILE=1` asks for the profile on purpose. A
+subprocess test with a home holding a profile shaped like a logged-in one shows the flows never
+see it.
+
+### Deployed and documented
+
+| thing | status |
+|---|---|
+| Prefect Cloud `caiso-daily-loop/daily` | live, unchanged; the only deployment `prefect.yaml` names |
+| GitHub Actions `daily.yml` | live, unchanged: backup and alarm |
+| `ci.yml` | pull requests, manual dispatch and code pushes to `main` (data commits are excluded by `paths-ignore`); read-only |
+| `platform-refresh.yml` | daily at `30 21 * * *` UTC (14:30 PDT, 13:30 PST: after the bid deadline and the usual day-ahead publication all year) and on dispatch; `contents: read`; its own concurrency group; job timeout 60 minutes (one hung OASIS request can hold the ingest task for its 1,800 s timeout and the build needs its own time; a shorter limit would paint a slow day red). Runs `make refresh ARGS="--docs --soft-ingest"` against the Makefile's ephemeral Prefect API (`PREFECT_API_URL` and `PREFECT_API_KEY` are left unset, never set to empty strings, which makes Prefect's events worker fail), so FMM is caught up in the runner's checkout only; appends the PnL summary to the job summary; uploads the exports, the build manifest, the run results and the static dbt docs for 14 days; asserts that nothing the production loop stages was touched. An ingest failure proceeds on the committed data with a warning; freshness is warn-only; only an error-severity dbt test fails the job |
+| `rehearse-issue.yml` | on the `rehearse-issue` label of a pull request, and by dispatch with two refs; read-only |
+| Prefect deployments for the platform flows | none, and no deployment file for them; see below |
+| Committing refreshed FMM or resource weather | by hand (section above), at least every few weeks: the scheduled job's request range grows by one day per day since the last commit, one request per 25 days. No automation pushes to `main` |
+| Flyte launch plan | serialised by `pyflyte package` in the `flyte` CI job; never registered |
+
+**Deploying the platform flows to a Prefect worker, and why not on the managed pool.** A
+deployment would be `prefect deploy caiso_platform/orchestration/prefect_flows.py:platform_refresh
+--name refresh --pool <a process or docker pool with this repository checked out and
+requirements-platform.txt installed> --cron "30 21 * * *"` against the chosen profile
+(`CAISO_PLATFORM_USE_PREFECT_PROFILE=1`), with `platform_backfill` registered the same way and
+run by hand with its dates. Not on the managed pool: its container is ephemeral and starts
+from a fresh clone, so a refresh there writes nothing durable (the warehouse and the exports
+die with the container, and the flows never push), and its minutes are the same free-tier
+allowance the issue path draws on. A read-only Actions job keeps the artifacts, cannot contend
+with the issue run, and costs nothing new, which is why the schedule lives there.
+
+### The Flyte variant
+
+`caiso_platform/orchestration/flyte_workflows.py` wraps the same ingest core and build in
+flytekit 1.16 tasks that exchange typed artefacts instead of sharing a directory, so the same
+code is correct with one container per task: `fetch_fmm_window(start, end, as_of) -> FlyteFile`
+(one OASIS request as a CSV of parsed rows; cached, because its inputs decide its output:
+`as_of` is a constant for a window that closed more than `rt_final_after_days` before `today`,
+so a closed window is memoised, and today's date for a younger one, so provisional data never
+is), `upsert_fmm(base, parts, fetched_at) -> FlyteDirectory` (a copy of the whole `fmm_lmp`
+directory with every part upserted through `fmm.upsert_rows`), `check_fmm(raw) -> list[str]`
+(`check_one` on a lake assembled from the artefact, `known_gaps.csv` read from the parent of the
+node directory, so a known short day is a warning here too), `build_warehouse(raw, problems) ->
+FlyteFile` (refuses a blocking problem; builds from a temporary lake with the artefact in place
+of `fmm_lmp` and the committed weather next to it; returns the PnL summary). `backfill_wf` is
+`@dynamic` because the window list is only known at run time; `refresh_wf` plans the window from
+the artefact with `refetch_start` and runs backfill, audit and build; `scheduled_refresh_wf`
+takes the kickoff time, and the launch plan `caiso_platform_refresh` puts it on
+`CronSchedule("30 21 * * *")`. flytekit cron has no timezone, so that is UTC and shifts by an
+hour in Pacific time across DST.
+
+The Flyte workflows run by local execution (`pyflyte run`, and the `flyte` CI job). They have
+never been registered to a cluster. Retries and per-task containers are cluster features (local
+execution runs a `retries=2` task once); the committed `data/` and the resource weather would
+ship in the image. flytekit needs Python below 3.13, so it has its own requirements file,
+`requirements-flyte.txt`, and its own CI job; every local run sets `HOME` to a scratch
+directory, or flytekit creates `~/.flyte/`.
+
+```bash
+# offline: the audit of the committed directory (also run by the flyte CI job)
+HOME=$(mktemp -d) pyflyte run caiso_platform/orchestration/flyte_workflows.py check_fmm --raw lake/raw/fmm_lmp
+# real OASIS requests: three days upserted into a copy of the directory, returned as an artefact
+HOME=$(mktemp -d) pyflyte run caiso_platform/orchestration/flyte_workflows.py backfill_wf \
+    --start 2026-09-01 --end 2026-09-03 --base lake/raw/fmm_lmp --today 2026-10-02
+# on a Python-3.13-only machine
+uv run --no-project --python 3.12 --with-requirements requirements-flyte.txt pyflyte run ...
+# every task, workflow and the launch plan serialise without a cluster
+HOME=$(mktemp -d) pyflyte --pkgs caiso_platform.orchestration.flyte_workflows package --image caiso:dev
+```
 
 ## Testing
