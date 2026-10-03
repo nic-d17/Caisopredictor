@@ -64,12 +64,14 @@ naive_weekly as (
     where strategy_id = 'naive_weekly'
 ),
 
+-- Two strategies that commit the same schedule settle to the same dollars; floating-point
+-- summation can order them either way, so a day is "beaten" only by more than a micro-dollar.
 beating as (
     select
         s.window_id,
         s.asset_id,
         s.strategy_id,
-        count(*) filter (where s.net_pnl_usd > n.net_pnl_usd) as days_beating_naive_recent
+        count(*) filter (where s.net_pnl_usd > n.net_pnl_usd + 1e-6) as days_beating_naive_recent
     from daily s
     join daily n
       on n.window_id = s.window_id

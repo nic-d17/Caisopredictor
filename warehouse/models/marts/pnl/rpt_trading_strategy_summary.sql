@@ -143,48 +143,66 @@ by_hour as (
         sum(abs(dart_usd_mwh) * bid_mw)                     as perfect_foresight_usd
     from attributed
     group by strategy_id, forecast_source, window_id
+),
+
+-- The attribution of a position that clears every hour (always_supply) is a mathematical zero
+-- that floating-point summation returns as +-1e-11 with a sign that varies between builds;
+-- anything below a nano-dollar is published as exactly zero.
+assembled as (
+    select
+        h.strategy_id,
+        h.forecast_source,
+        h.window_id,
+        f.fee_scenario_id,
+        cast(d.n_days as integer)                                   as n_days,
+        cast(w.n_days_in_window as integer)                         as n_days_in_window,
+        cast(d.n_days_provisional as integer)                       as n_days_provisional,
+        d.first_settled_date,
+        d.last_settled_date,
+        cast(h.n_bid_hours as integer)                              as n_bid_hours,
+        cast(h.n_supply_hours as integer)                           as n_supply_hours,
+        cast(h.n_demand_hours as integer)                           as n_demand_hours,
+        h.gross_pnl_usd,
+        h.net_cleared_mwh * h.mean_dart_usd_mwh                     as premium_flat_usd,
+        h.premium_usd - h.net_cleared_mwh * h.mean_dart_usd_mwh     as hour_shape_usd,
+        h.premium_usd,
+        h.gross_pnl_usd - h.premium_usd                             as selection_usd,
+        h.mean_dart_usd_mwh,
+        h.perfect_foresight_usd,
+        h.gross_pnl_usd / nullif(h.perfect_foresight_usd, 0.0)      as capture_vs_perfect,
+        coalesce(h.pnl_supply_usd, 0.0)                             as pnl_supply_usd,
+        coalesce(h.pnl_demand_usd, 0.0)                             as pnl_demand_usd,
+        f.usd_per_cleared_mwh * h.cleared_mwh
+            + f.usd_per_bid_segment * h.n_bids_submitted            as fees_usd,
+        h.gross_pnl_usd
+            - (f.usd_per_cleared_mwh * h.cleared_mwh
+               + f.usd_per_bid_segment * h.n_bids_submitted)        as net_pnl_usd,
+        d.mean_daily_pnl_usd,
+        d.sd_daily_pnl_usd,
+        d.mean_daily_pnl_usd / nullif(d.sd_daily_pnl_usd / sqrt(d.n_days), 0.0)
+                                                                    as t_stat_daily_pnl,
+        d.mean_daily_selection_usd,
+        d.sd_daily_selection_usd,
+        d.mean_daily_selection_usd / nullif(d.sd_daily_selection_usd / sqrt(d.n_days), 0.0)
+                                                                    as t_stat_daily_selection,
+        d.share_positive_days,
+        d.worst_day_usd,
+        d.pnl_ex_best5_days_usd
+    from by_hour h
+    join by_day d using (strategy_id, forecast_source, window_id)
+    join windows w using (window_id)
+    cross join {{ ref('fee_scenarios') }} f
 )
 
 select
-    h.strategy_id,
-    h.forecast_source,
-    h.window_id,
-    f.fee_scenario_id,
-    cast(d.n_days as integer)                                   as n_days,
-    cast(w.n_days_in_window as integer)                         as n_days_in_window,
-    cast(d.n_days_provisional as integer)                       as n_days_provisional,
-    d.first_settled_date,
-    d.last_settled_date,
-    cast(h.n_bid_hours as integer)                              as n_bid_hours,
-    cast(h.n_supply_hours as integer)                           as n_supply_hours,
-    cast(h.n_demand_hours as integer)                           as n_demand_hours,
-    h.gross_pnl_usd,
-    h.net_cleared_mwh * h.mean_dart_usd_mwh                     as premium_flat_usd,
-    h.premium_usd - h.net_cleared_mwh * h.mean_dart_usd_mwh     as hour_shape_usd,
-    h.premium_usd,
-    h.gross_pnl_usd - h.premium_usd                             as selection_usd,
-    h.mean_dart_usd_mwh,
-    h.perfect_foresight_usd,
-    h.gross_pnl_usd / nullif(h.perfect_foresight_usd, 0.0)      as capture_vs_perfect,
-    coalesce(h.pnl_supply_usd, 0.0)                             as pnl_supply_usd,
-    coalesce(h.pnl_demand_usd, 0.0)                             as pnl_demand_usd,
-    f.usd_per_cleared_mwh * h.cleared_mwh
-        + f.usd_per_bid_segment * h.n_bids_submitted            as fees_usd,
-    h.gross_pnl_usd
-        - (f.usd_per_cleared_mwh * h.cleared_mwh
-           + f.usd_per_bid_segment * h.n_bids_submitted)        as net_pnl_usd,
-    d.mean_daily_pnl_usd,
-    d.sd_daily_pnl_usd,
-    d.mean_daily_pnl_usd / nullif(d.sd_daily_pnl_usd / sqrt(d.n_days), 0.0)
-                                                                as t_stat_daily_pnl,
-    d.mean_daily_selection_usd,
-    d.sd_daily_selection_usd,
-    d.mean_daily_selection_usd / nullif(d.sd_daily_selection_usd / sqrt(d.n_days), 0.0)
-                                                                as t_stat_daily_selection,
-    d.share_positive_days,
-    d.worst_day_usd,
-    d.pnl_ex_best5_days_usd
-from by_hour h
-join by_day d using (strategy_id, forecast_source, window_id)
-join windows w using (window_id)
-cross join {{ ref('fee_scenarios') }} f
+    * replace (
+        case when abs(hour_shape_usd) < 1e-9 then 0.0 else hour_shape_usd end
+            as hour_shape_usd,
+        case when abs(selection_usd) < 1e-9 then 0.0 else selection_usd end
+            as selection_usd,
+        case when abs(mean_daily_selection_usd) < 1e-9 then 0.0 else mean_daily_selection_usd end
+            as mean_daily_selection_usd,
+        case when abs(t_stat_daily_selection) < 1e-9 then 0.0 else t_stat_daily_selection end
+            as t_stat_daily_selection
+    )
+from assembled

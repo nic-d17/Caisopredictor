@@ -381,7 +381,7 @@ models:
       - {name: capture_vs_perfect, description: "net_pnl_usd / the perfect-foresight net on the same days."}
       - {name: value_vs_naive_recent_usd, description: "net_pnl_usd minus the naive_recent net on the same days, $: the forecast's value over yesterday's prices."}
       - {name: value_vs_naive_weekly_usd, description: "net_pnl_usd minus the naive_weekly net on the same days, $."}
-      - {name: days_beating_naive_recent, description: "Days on which the strategy's net exceeds naive_recent's."}
+      - {name: days_beating_naive_recent, description: "Days on which the strategy's net exceeds naive_recent's by more than a micro-dollar (two strategies that commit the same schedule tie)."}
 
   - name: rpt_pnl_book_monthly
     description: >
