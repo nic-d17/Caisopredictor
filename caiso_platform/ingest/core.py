@@ -822,6 +822,7 @@ def check_one(
 
     if yearly:
         residual = (df["lmp"] - df[["mce", "mcc", "mcl", "mghg"]].sum(axis=1)).abs()
+        residual = residual.round(fmm.RESIDUAL_DECIMALS)
         broken = int((residual > fmm.IDENTITY_TOLERANCE).sum() + residual.isna().sum())
         if broken:
             tol = fmm.IDENTITY_TOLERANCE

@@ -23,7 +23,11 @@ from caiso_platform.io import UpsertStats, upsert_csv
 FMM_PARAMS = {"queryname": "PRC_RTPD_LMP", "market_run_id": "RTPD", "version": "3"}
 COMPONENTS = {"LMP": "lmp", "MCE": "mce", "MCC": "mcc", "MCL": "mcl", "MGHG": "mghg"}
 VALUE_COLUMNS = ("PRC", "VALUE", "MW")  # FMM, RTD and HASP/DAM name the price column differently
+# Components are published with four or five decimals, so the identity closes to 1e-4 at the
+# four-digit prices of a spike; the residual is rounded to the published precision before the
+# comparison, or floating-point representation alone would refuse an interval at exactly 1e-4.
 IDENTITY_TOLERANCE = 1e-4
+RESIDUAL_DECIMALS = 6
 TS_FORMAT = "%Y-%m-%d %H:%M:%S+00:00"  # the file format of every ts_utc in the repository
 RAW = schemas.RAW["fmm_lmp"]
 PRICE_COLUMNS = tuple(COMPONENTS.values())
@@ -67,7 +71,7 @@ def parse_fmm(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         if lacks.any():
             absent = ", ".join(c for c, m in zip(PRICE_COLUMNS, lacks, strict=True) if m)
             reasons.append(f"missing component(s): {absent}")
-        elif off > IDENTITY_TOLERANCE:
+        elif round(off, RESIDUAL_DECIMALS) > IDENTITY_TOLERANCE:
             reasons.append(f"identity off by {off:.5f}")
         else:
             reasons.append("")
