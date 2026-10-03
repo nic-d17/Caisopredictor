@@ -1,0 +1,42 @@
+version: 2
+# What reads the warehouse from outside it. The committed dashboard under dashboard/ is not an
+# exposure: it reads three files that have no source node here, so an exposure could not state
+# its lineage truthfully; it gets one when it reads warehouse output.
+exposures:
+  - name: results_report
+    label: Published results (docs/results.md)
+    type: analysis
+    maturity: high
+    description: >
+      `docs/results.md` and `docs/results.json`, rendered by `python -m caiso_platform report
+      --write` from `rpt_published_metrics` and verified by `report --check`; the README results
+      block is the headline subset.
+    depends_on:
+      - ref('rpt_published_metrics')
+    owner:
+      name: Nic Daal
+
+  - name: platform_refresh_summary
+    label: Platform refresh step summary
+    type: application
+    maturity: medium
+    description: >
+      The step summary the scheduled refresh workflow writes after a build: ingest counts and the
+      settlement status of the newest position-days, read from `fct_pnl_daily`.
+    depends_on:
+      - ref('fct_pnl_daily')
+    owner:
+      name: Nic Daal
+
+  - name: resource_simulator_cli
+    label: Resource simulator (python -m caiso_platform simulate)
+    type: application
+    maturity: high
+    description: >
+      The `simulate` command prints one row per strategy and calendar year for the resource it
+      was given, in the shape of `rpt_supply_resource_yearly`, after an ad hoc build of the
+      supply models into its own database.
+    depends_on:
+      - ref('rpt_supply_resource_yearly')
+    owner:
+      name: Nic Daal
