@@ -111,10 +111,17 @@ def test_daily_pnl_carries_the_supply_revenue(request, fixture):
         .sort_index()
     )
     assert len(daily) > 0 and (daily["unsettled"] == 0).all()
+    # A supply position-day is a Pacific day with a price in every hour; the first and last
+    # days of the price cache are partial and are not position-days, so the daily table
+    # carries the yearly revenue of the complete days.
     yearly = (
         wh.query(
-            "select resource_id, strategy_id, year, revenue_usd "
-            "from marts.rpt_supply_resource_yearly"
+            "with days as ("
+            "  select g.resource_id, g.strategy_id, g.opr_date, sum(g.revenue_usd) as revenue_usd "
+            "  from marts.fct_resource_generation_hourly g join marts.dim_date d using (opr_date) "
+            "  group by all having count(*) = any_value(d.hours_in_day)) "
+            "select resource_id, strategy_id, year(opr_date) as year, "
+            "sum(revenue_usd) as revenue_usd from days group by all"
         )
         .set_index(["resource_id", "strategy_id", "year"])
         .sort_index()
