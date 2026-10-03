@@ -1,7 +1,7 @@
-"""The Flyte variant by local execution with a faked OASIS fetch: the backfill's windows and
-upsert, the refresh's artefact flow, the audit of the committed directory, a failing fetch, the
-local cache, the launch plan's schedule and `pyflyte package`. Marker `flyte`: these run only
-where flytekit is installed (Python < 3.13), under a redirected HOME."""
+"""The Flyte variant by local execution with a faked OASIS fetch: the backfill's windows, their
+spacing and upsert, the refresh's artefact flow, the audit of the committed directory, a failing
+fetch, the local cache, the launch plan's schedule and `pyflyte package`. Marker `flyte`: these
+run only where flytekit is installed (Python < 3.13), under a redirected HOME."""
 
 import shutil
 import subprocess
@@ -17,7 +17,7 @@ from flytekit.types.directory import FlyteDirectory  # noqa: E402
 from orch_fakes import NODE, CountingFetch  # noqa: E402
 
 from caiso_platform import schemas  # noqa: E402
-from caiso_platform.ingest import fmm  # noqa: E402
+from caiso_platform.ingest import core, fmm  # noqa: E402
 from caiso_platform.orchestration import flyte_workflows as fw  # noqa: E402
 from caiso_platform.paths import REPO_ROOT  # noqa: E402
 
@@ -35,6 +35,16 @@ def flyte_home(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("FLYTE_LOCAL_CACHE_ENABLED", "false")
     return home
+
+
+@pytest.fixture(autouse=True)
+def throttle(monkeypatch):
+    """The core's OASIS throttle on a clock that stands still, recording every wait instead of
+    sleeping: each fetch after the first then owes the full spacing, and no test sleeps."""
+    waited: list[float] = []
+    frozen = core.OasisThrottle(clock=lambda: 0.0, sleep=waited.append)
+    monkeypatch.setattr(core, "THROTTLE", frozen)
+    return waited
 
 
 @pytest.fixture
@@ -60,7 +70,7 @@ def committed_copy(tmp_path):
 
 
 def test_backfill_fetches_one_window_per_chunk_and_returns_the_upserted_directory(
-    fetch, empty_base
+    fetch, throttle, empty_base
 ):
     start, end, today = date(2026, 7, 1), date(2026, 8, 30), date(2026, 10, 2)  # 60 days
     out = fw.backfill_wf(start=start, end=end, base=FlyteDirectory(str(empty_base)), today=today)
@@ -70,6 +80,9 @@ def test_backfill_fetches_one_window_per_chunk_and_returns_the_upserted_director
         (start + timedelta(days=50), end),
     ]
     assert fetch.calls == windows
+    # The second and third windows waited the OASIS spacing behind the request before them.
+    assert core.THROTTLE.min_seconds >= 5
+    assert throttle == [core.THROTTLE.min_seconds] * 2
     raw = Path(out.download())
     assert sorted(p.name for p in raw.iterdir()) == [NODE, "known_gaps.csv"]
     rows = fmm.read_rows(raw / NODE)

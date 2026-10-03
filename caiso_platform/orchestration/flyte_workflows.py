@@ -85,8 +85,18 @@ def _lake_from(raw: FlyteDirectory, *, committed_datasets: bool) -> BuildContext
 @task(cache=True, cache_version="1", retries=2, timeout=timedelta(minutes=30))
 def fetch_fmm_window(start: date, end: date, as_of: date) -> FlyteFile:
     """One OASIS request for [start, end) through `fmm.fetch_window`, as a CSV of the parsed
-    rows. `as_of` is part of the cache key and nothing else."""
-    rows = fmm.fetch_window(start, end)
+    rows. The request waits on the core's throttle and marks it afterwards: local execution
+    runs every task body in this one process, so consecutive windows keep the same spacing as
+    the chunks of `ingest_one`; on a cluster each task is its own container and the spacing
+    between tasks is the platform's to enforce. Intervals the parser quarantines are counted
+    and dropped here (the core's per-chunk halving, quarantine landing and known-gap record are
+    not reproduced; a day they leave short fails the audit). `as_of` is part of the cache key
+    and nothing else."""
+    core.THROTTLE.wait()
+    try:
+        rows = fmm.fetch_window(start, end)
+    finally:
+        core.THROTTLE.mark()
     quarantined = fmm.quarantine_of(rows)
     path = Path(tempfile.mkdtemp(prefix="caiso-flyte-")) / f"fmm_{start}_{end}.csv"
     rows.to_csv(path, index=False)
