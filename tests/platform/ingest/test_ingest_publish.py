@@ -159,3 +159,69 @@ def test_check_one_catches_a_crafted_gap_in_a_cache(data_copy):
     assert problems == [
         "1 missing hourly stamp(s) in the trailing 45 days, first 2026-08-20 15:00:00+00:00"
     ]
+
+
+def solar_rows(start: date, end: date) -> pd.DataFrame:
+    """What a weather fetcher returns for [start, end): hourly rows per portfolio solar site."""
+    idx = pd.date_range(
+        pd.Timestamp(start, tz="UTC"), pd.Timestamp(end, tz="UTC"), freq="h", inclusive="left"
+    )
+    parts = []
+    for site in ("desert_center", "mojave"):
+        parts.append(
+            pd.DataFrame(
+                {
+                    "valid_time_utc": idx.strftime("%Y-%m-%d %H:%M:%S+00:00"),
+                    "site": site,
+                    "shortwave_radiation": 100.0,
+                    "direct_normal_irradiance": 200.0,
+                    "diffuse_radiation": 50.0,
+                    "temperature_2m": 20.0,
+                    "wind_speed_10m": 3.0,
+                }
+            )
+        )
+    frame = pd.concat(parts)[list(schemas.RAW["resource_wx_solar"].columns)]
+    return frame.sort_values(["valid_time_utc", "site"]).reset_index(drop=True)
+
+
+def test_weather_window_source_fills_per_site_and_a_pinned_rerun_makes_no_request(
+    tmp_lake_ctx, monkeypatch
+):
+    calls = []
+
+    def fetch_solar_window(start, end, *, get=None):
+        calls.append((start, end))
+        return solar_rows(start, end)
+
+    monkeypatch.setattr(resource_weather, "fetch_solar_window", fetch_solar_window)
+    now = datetime(2024, 6, 10, 12, tzinfo=UTC)
+    first = core.ingest_one(
+        "resource_wx_solar", date(2023, 4, 1), date(2024, 6, 1), ctx=tmp_lake_ctx, now=now
+    )
+    assert first.ok and first.problems == [] and first.requests == 2  # 365-day chunks, oldest first
+    assert calls == [(date(2023, 4, 1), date(2024, 3, 31)), (date(2024, 3, 31), date(2024, 6, 1))]
+    path = tmp_lake_ctx.lake_raw_dir / "resource_weather" / "solar.csv"
+    table = pd.read_csv(path, dtype=str)
+    assert list(table.columns) == list(schemas.RAW["resource_wx_solar"].columns)
+    assert len(table) == 2 * 427 * 24 and first.rows_after == len(table)
+    assert first.max_ts_utc == "2024-05-31 23:00:00+00:00"
+    assert core.check_one("resource_wx_solar", ctx=tmp_lake_ctx, now=now) == []
+    before = path.read_bytes()
+    calls.clear()
+    again = core.ingest_one(
+        "resource_wx_solar", date(2023, 4, 1), date(2024, 6, 1), ctx=tmp_lake_ctx, now=now
+    )
+    assert again.ok and again.requests == 0 and calls == [] and path.read_bytes() == before
+    # A site missing from the file for a day is a reason to fetch that chunk again.
+    hole = (table["site"] == "mojave") & table["valid_time_utc"].str.startswith("2024-02-02")
+    table[~hole].to_csv(path, index=False)
+    repaired = core.ingest_one(
+        "resource_wx_solar", date(2023, 4, 1), date(2024, 6, 1), ctx=tmp_lake_ctx, now=now
+    )
+    assert repaired.ok and repaired.requests == 1 and repaired.rows_added == 24
+    assert calls == [(date(2023, 4, 1), date(2024, 3, 31))]
+    # Without a fetch stamp a refetch start uses rules (b) and (c) only: end - 16 here.
+    assert core.refetch_start("resource_wx_solar", date(2024, 6, 8), ctx=tmp_lake_ctx) == date(
+        2024, 5, 23
+    )

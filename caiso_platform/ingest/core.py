@@ -305,6 +305,7 @@ class _Run:
         self.quarantine_path = ctx.derived_dir / "_quarantine" / f"{spec.name}_{run_id}.csv"
         self.quarantined: list[pd.DataFrame] = []
         self.problems: list[str] = []
+        self.audit_warnings: list[str] = []  # of the last audit: earlier states are transient
         self.requests = 0
         self.added = 0
         self.changed = 0
@@ -530,7 +531,7 @@ def _window_ingest(
             ok = False
             break
         errors = [p for p in problems if is_error(p)]
-        run.problems.extend(p for p in problems if not is_error(p) and p not in run.problems)
+        run.audit_warnings = [p for p in problems if not is_error(p)]
         if errors:
             run.problems.extend(f"{label}: {p}" for p in errors)
             ok = False
@@ -553,6 +554,7 @@ def _result(run: _Run, mode, start, end, rows_before, table, ok) -> IngestResult
             max_ts = ts.strftime(fmm.TS_FORMAT)
             lag = round((run.now - ts.to_pydatetime()).total_seconds() / 3600, 2)
     quarantined = sum(len(q) for q in run.quarantined)
+    problems = run.problems + [w for w in run.audit_warnings if w not in run.problems]
     return IngestResult(
         source=run.spec.name,
         mode=mode,
@@ -566,8 +568,8 @@ def _result(run: _Run, mode, start, end, rows_before, table, ok) -> IngestResult
         max_ts_utc=max_ts,
         lag_hours=lag,
         requests=run.requests,
-        problems=run.problems,
-        ok=ok and not any(is_error(p) for p in run.problems),
+        problems=problems,
+        ok=ok and not any(is_error(p) for p in problems),
     )
 
 
@@ -585,7 +587,8 @@ def _snapshot_ingest(run: _Run, promote: bool) -> IngestResult:
     except Exception as exc:  # noqa: BLE001 - reported, never raised past the published file
         run.problems.append(f"snapshot: {exc}")
         return _result(run, "snapshot", None, None, rows_before, before, False)
-    run.problems.extend(problems)
+    run.problems.extend(p for p in problems if is_error(p))
+    run.audit_warnings = [p for p in problems if not is_error(p)]
     if any(is_error(p) for p in problems):
         return _result(run, "snapshot", None, None, rows_before, before, False)
     staged = _read_table(spec, run.staged)
