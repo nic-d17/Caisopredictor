@@ -220,9 +220,10 @@ year (capacity factor, flat and capture price, the shape value factor and its re
 curtailed and negative-price shares, revenue and revenue per MW-year, partial years flagged) plus
 the shape-validation row per full year (correlation with the SP15 fleet forecast). The supply
 headlines in the results block are the Mojave 2025 `curtail_negative` row of
-`rpt_supply_resource_yearly`, the table this command builds and `make report` publishes; the
-realized price per potential MWh is that row's `realized_price_usd_per_potential_mwh`, the
-realized value factor times the flat price in the printout. [`docs/simulator.md`](docs/simulator.md).
+`rpt_supply_resource_yearly`, the model this command builds ad hoc and `make warehouse` builds
+for `make report` to publish; the realized price per potential MWh is that row's
+`realized_price_usd_per_potential_mwh`, the realized value factor times the flat price in the
+printout. [`docs/simulator.md`](docs/simulator.md).
 
 ## Ingest and orchestration
 
