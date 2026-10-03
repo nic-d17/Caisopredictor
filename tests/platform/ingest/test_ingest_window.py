@@ -120,19 +120,41 @@ def test_refetch_with_one_changed_price_reports_the_change_and_moves_the_stamp(t
     assert set(table["fetched_at_utc"]) == {"2026-01-21 21:30:00+00:00"}
 
 
-def test_short_chunk_triggers_halving_and_the_size_sticks(tmp_lake_ctx, oasis):
+def test_short_chunk_triggers_halving_and_the_size_is_restored_once_the_day_is_judged(
+    tmp_lake_ctx, oasis
+):
     oasis.short_days = {date(2026, 1, 3): 90}
     result = run(tmp_lake_ctx, oasis, date(2025, 12, 1))
     assert result.ok
     sizes = [(b - a).days for a, b in oasis.calls]
-    # The chunk holding the short day is halved 25, 12, 6, 3, 1; the short day itself is asked
-    # for twice; from then on every chunk, including the untouched older range, is one day.
+    # The chunk holding the short day is halved 25, 12, 6, 3, 1 and the short day itself is
+    # asked for twice; a short day is a gap, not a range limit, so the size then goes back to
+    # 25: the untouched older range is one request, not 25 one-day ones.
     assert [s for s in dict.fromkeys(sizes) if s != 1] == [25, 12, 6, 3]
     short = oasis.calls.index((date(2026, 1, 3), date(2026, 1, 4)))
     assert oasis.calls[short + 1] == (date(2026, 1, 3), date(2026, 1, 4))
-    assert set(sizes[short:]) == {1}
-    assert (date(2025, 12, 1), date(2025, 12, 2)) in oasis.calls
+    assert oasis.calls[-1] == (date(2025, 12, 1), date(2025, 12, 26))
+    assert sizes[short + 2 :] == [1, 1, 6, 25]  # the sub-chunks already split, then the rest
+    assert result.requests == 13
     assert "warn: short day 2026-01-03 n=90" in result.problems
+    assert core.check_one("fmm_lmp", ctx=tmp_lake_ctx, now=oasis.now) == [
+        "warn: short day 2026-01-03 n=90 (known gap)"
+    ]
+
+
+def test_a_range_limit_keeps_the_smaller_size_for_the_rest_of_the_run(tmp_lake_ctx, oasis):
+    # OASIS refuses a request longer than its limit with an error: a chunk that raises is
+    # halved, and the size that then works stays for every following chunk.
+    oasis.max_days = 12
+    result = run(tmp_lake_ctx, oasis, date(2025, 12, 1))
+    assert result.ok and result.problems == []
+    sizes = [(b - a).days for a, b in oasis.calls]
+    assert sizes[0] == 25 and max(sizes[1:]) == 12  # the first request raised, 12 then works
+    assert oasis.calls[-2:] == [
+        (date(2025, 12, 13), date(2025, 12, 25)),
+        (date(2025, 12, 1), date(2025, 12, 13)),
+    ]
+    assert result.requests == 7
 
 
 def test_a_day_short_twice_lands_in_known_gaps_and_is_skipped_next_time(tmp_lake_ctx, oasis):

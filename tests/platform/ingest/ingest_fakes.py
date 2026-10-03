@@ -23,15 +23,17 @@ class FakeOasis:
 
     `now` bounds what is published: intervals starting before it exist, later ones do not, so
     the current UTC day is partial as on OASIS. Faults, keyed by UTC date or interval string:
-    `fail_days` raise for any request covering one of them; `short_days` return that many
-    intervals for the day; `drop` omits (interval, component) rows; `break_identity` adds one
-    dollar to the LMP of an interval; `price_shift` moves the energy component of an interval.
+    `fail_days` raise for any request covering one of them; `max_days` raises for any request
+    longer than that (the range limit of a report); `short_days` return that many intervals for
+    the day; `drop` omits (interval, component) rows; `break_identity` adds one dollar to the
+    LMP of an interval; `price_shift` moves the energy component of an interval.
     """
 
     def __init__(self, now: datetime):
         self.now = now
         self.calls: list[tuple[date, date]] = []
         self.fail_days: set[date] = set()
+        self.max_days: int | None = None
         self.short_days: dict[date, int] = {}
         self.drop: set[tuple[str, str]] = set()
         self.break_identity: set[str] = set()
@@ -48,6 +50,8 @@ class FakeOasis:
         days = [a + timedelta(days=i) for i in range((b - a).days)]
         if any(d in self.fail_days for d in days):
             raise RuntimeError(self.fail_message)
+        if self.max_days is not None and len(days) > self.max_days:
+            raise RuntimeError("OASIS request failed after retries: range too long")
         stamps: list[pd.Timestamp] = []
         for day in days:
             start = pd.Timestamp(day, tz="UTC")

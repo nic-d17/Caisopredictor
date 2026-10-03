@@ -388,11 +388,14 @@ class _Run:
         days = _utc_dates(_parse_ts(keys[self.spec.time_column]))
         return int(days.isin(complete).sum())
 
-    def expected_in_complete_days(self, a: date, b: date, rows: pd.DataFrame) -> int:
+    def rows_per_day(self, rows: pd.DataFrame) -> int:
         n_groups = 1
         if self.spec.group_columns:
             n_groups = max(1, len(rows[list(self.spec.group_columns)].drop_duplicates()))
-        return ROWS_PER_DAY[self.spec.step] * len(_complete_days(a, b, self.today)) * n_groups
+        return ROWS_PER_DAY[self.spec.step] * n_groups
+
+    def expected_in_complete_days(self, a: date, b: date, rows: pd.DataFrame) -> int:
+        return self.rows_per_day(rows) * len(_complete_days(a, b, self.today))
 
     def land_quarantine(self, quarantined: pd.DataFrame) -> None:
         if quarantined.empty:
@@ -431,11 +434,44 @@ def _ordered(
     return [(a, b, True) for a, b in later] + [(a, b, False) for a, b in earlier]
 
 
-def _halve(size: int, a: date, b: date) -> int:
-    """The next chunk size after [a, b) failed or came back short: half the current size
-    (25, 12, 6, 3, 1), and never more than half of the failed chunk, so the retry always splits
-    it instead of repeating the same request."""
-    return max(1, min(size // 2, (b - a).days // 2))
+class _ChunkSize:
+    """The request length in days. A chunk that raises or comes back short is halved (25, 12,
+    6, 3, 1) and retried until the walk localizes the defect. A shortfall of less than a day is a
+    data gap (a short day, recorded once found), not a limit of OASIS, so the size goes back to
+    what it was once the short day is judged or the walk leaves the halved chunk; otherwise one
+    short day would turn the rest of a backfill into one-day requests. The size stays reduced
+    when a larger request raised (OASIS refuses a range beyond its limit with an error document)
+    or came back a whole day short or more (a report that silently returns data only up to its
+    range limit): every later chunk of that length would fail the same way."""
+
+    def __init__(self, days: int, name: str):
+        self.days = days
+        self._name = name
+        self._halved: tuple[date, date] | None = None  # the chunk the cascade began on
+        self._before = days  # the size before the cascade
+        self._limit = False  # the cascade met a range limit, not a gap
+
+    def halve(self, a: date, b: date, *, range_limit: bool) -> None:
+        """Half the size, and never more than half of [a, b), so the retry always splits it
+        instead of repeating the same request."""
+        if self._halved is None:
+            self._halved, self._before = (a, b), self.days
+        self._limit = self._limit or range_limit
+        self.days = max(1, min(self.days // 2, (b - a).days // 2))
+        _log(f"{self._name}: chunk size now {self.days} d, retrying {a}..{b}")
+
+    def leaving(self, a: date, b: date) -> bool:
+        """Whether the chunk [a, b) lies outside the chunk being halved."""
+        return self._halved is not None and not (self._halved[0] <= a and b <= self._halved[1])
+
+    def settle(self) -> None:
+        """End the cascade: the size goes back unless the cascade met a range limit."""
+        if self._halved is None:
+            return
+        if not self._limit and self.days != self._before:
+            self.days = self._before
+            _log(f"{self._name}: chunk size back to {self.days} d")
+        self._halved, self._limit = None, False
 
 
 def _log(message: str) -> None:
@@ -453,8 +489,8 @@ def _window_ingest(
     spec = run.spec
     before_table = _read_table(spec, run.published)
     rows_before = 0 if before_table is None else len(before_table)
-    size = spec.chunk_days
-    pending = deque(_ordered(spec, chunk_windows(start, end, size), before_table))
+    size = _ChunkSize(spec.chunk_days, spec.name)
+    pending = deque(_ordered(spec, chunk_windows(start, end, size.days), before_table))
     attempts: dict[tuple[date, date], int] = {}
     groups = _expected_groups(spec, run.ctx)
     known = _known_gap_dates(run.staged, run.ctx.node) if spec.partition == "year" else set()
@@ -463,8 +499,10 @@ def _window_ingest(
 
     while pending:
         a, b, forward = pending.popleft()
-        if (b - a).days > size:
-            parts = [(x, y, forward) for x, y in chunk_windows(a, b, size)]
+        if size.leaving(a, b):
+            size.settle()
+        if (b - a).days > size.days:
+            parts = [(x, y, forward) for x, y in chunk_windows(a, b, size.days)]
             pending.extendleft(reversed(parts) if forward else parts)
             continue
         if mode == "missing" and _chunk_is_complete(spec, a, b, run.today, counts, groups, known):
@@ -479,8 +517,7 @@ def _window_ingest(
         except Exception as exc:  # noqa: BLE001 - every failure of a chunk is handled the same way
             _log(f"{spec.name} {label}: {exc}")
             if (b - a).days > 1:
-                size = _halve(size, a, b)
-                _log(f"{spec.name}: chunk size now {size} d, retrying {a}..{b}")
+                size.halve(a, b, range_limit=True)
                 pending.appendleft((a, b, forward))
                 continue
             error_document = _is_error_document(exc)
@@ -508,17 +545,19 @@ def _window_ingest(
             break
 
         _log(
-            f"{spec.name} {label} ({size} d): {len(rows)} rows, {len(quarantined)} quarantined, "
-            f"{observed} of {expected} expected on complete days"
+            f"{spec.name} {label} ({(b - a).days} d): {len(rows)} rows, "
+            f"{len(quarantined)} quarantined, {observed} of {expected} expected on complete days"
         )
         if short and (b - a).days > 1:
-            size = _halve(size, a, b)
-            _log(f"{spec.name}: short chunk, size now {size} d, retrying {a}..{b}")
+            size.halve(a, b, range_limit=expected - observed >= run.rows_per_day(rows))
             pending.appendleft((a, b, forward))
             continue
-        if short and attempts[(a, b)] < 2:
-            pending.appendleft((a, b, forward))
-            continue
+        if short:
+            # The shortfall is localized to one day; the retry is one day whatever the size.
+            size.settle()
+            if attempts[(a, b)] < 2:
+                pending.appendleft((a, b, forward))
+                continue
         run.land_quarantine(quarantined)
         n_total = len(rows) + len(quarantined)
         if quarantined.shape[0] and quarantined.shape[0] > QUARANTINE_MAX_SHARE * n_total:
