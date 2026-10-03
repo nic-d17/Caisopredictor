@@ -40,7 +40,9 @@ RAW: dict[str, RawFile] = {
         "ts_utc",
         "year",
     ),
-    # UTC days OASIS returned short after a retry; `missing` mode does not request them again.
+    # UTC days the file holds short after a retry (OASIS returned them short, or intervals were
+    # quarantined); `missing` mode does not request them again, and a refetch that completes a
+    # day removes its record.
     "fmm_known_gaps": RawFile(
         "fmm_lmp/known_gaps.csv",
         ("node", "utc_date", "n_intervals", "recorded_at_utc"),
