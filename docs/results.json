@@ -1,8 +1,8 @@
 {
  "generated": {
   "data_commit": "9f855052e091f8b19f4ff08e02d408ccb4154cbe",
-  "built_at_utc": "2026-10-03T07:11:39.183257+00:00",
-  "build_seconds": 35.748,
+  "built_at_utc": "2026-10-03T07:31:07.440220+00:00",
+  "build_seconds": 35.47,
   "data_through": {
    "dam_lmp": "2026-08-28 23:00 UTC",
    "fmm_lmp": "2026-10-03 01:15 UTC",
@@ -12,7 +12,7 @@
  },
  "platform": {
   "models": 42,
-  "dbt_tests": 298,
+  "dbt_tests": 299,
   "sources": 16,
   "seeds": 8
  },
@@ -152,7 +152,7 @@
    "first_date": "2026-07-07",
    "last_date": "2026-08-26",
    "baseline_label": "same hour on the issue day (naive recent)",
-   "baseline_value": 6.92272835937,
+   "baseline_value": 6.92272835938,
    "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": true,
