@@ -121,6 +121,30 @@ def test_whole_missing_day_inside_the_trailing_window_fails(tmp_lake_ctx, fmm_di
     assert check(tmp_lake_ctx) == ["day 2026-01-10 has 0 intervals, expected 96"]
 
 
+def test_the_day_rule_fails_only_inside_the_window_an_ingest_passes(tmp_lake_ctx, fmm_dir):
+    frame = pd.read_csv(fmm_dir / "2026.csv", dtype=str)
+    frame[~frame["ts_utc"].str.startswith("2026-01-10")].to_csv(fmm_dir / "2026.csv", index=False)
+    inside = (date(2026, 1, 8), date(2026, 1, 12))
+    assert check(tmp_lake_ctx, window=inside) == ["day 2026-01-10 has 0 intervals, expected 96"]
+    assert check(tmp_lake_ctx, window=(date(2026, 1, 12), date(2026, 1, 20))) == [
+        "warn: 1 short day(s) outside the chunk in the file's trailing 45 days, first 2026-01-10"
+    ]
+    assert check(tmp_lake_ctx, window=(date(2026, 1, 1), date(2026, 1, 10))) == [
+        "warn: 1 short day(s) outside the chunk in the file's trailing 45 days, first 2026-01-10"
+    ]  # the window is half-open
+    # A known gap stays a warning whatever the window; the other rules ignore the window.
+    gaps = pd.DataFrame(
+        {
+            "node": [NODE],
+            "utc_date": ["2026-01-10"],
+            "n_intervals": [0],
+            "recorded_at_utc": [NOW.strftime(TS_FORMAT)],
+        }
+    )
+    atomic_write_csv(gaps, fmm_dir.parent / "known_gaps.csv")
+    assert check(tmp_lake_ctx, window=inside) == ["warn: short day 2026-01-10 n=0 (known gap)"]
+
+
 def test_the_newest_day_may_be_partial_and_older_gaps_are_outside_the_window(tmp_lake_ctx, fmm_dir):
     frame = fmm_frame("2025-10-01", 70)
     frame = frame[~frame["ts_utc"].str.startswith("2025-10-05")]  # a hole 65 days before the end

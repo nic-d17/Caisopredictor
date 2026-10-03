@@ -318,3 +318,52 @@ def test_an_outage_during_a_backfill_of_an_older_range_fails_and_records_nothing
     assert oasis.calls[-1] == (date(2025, 12, 19), date(2025, 12, 20))
     assert not (tmp_lake_ctx.lake_raw_dir / "fmm_lmp" / "known_gaps.csv").exists()
     assert not (node_dir(tmp_lake_ctx) / "2025.csv").exists()
+    oasis.fail_days = set()
+    recovered = run(tmp_lake_ctx, oasis, date(2025, 12, 1), date(2025, 12, 20))
+    assert recovered.ok and recovered.requests == 1 and recovered.rows_added == 19 * 96
+
+
+def test_an_older_tranche_lands_without_touching_the_existing_data(tmp_lake_ctx, oasis):
+    # The file holds 2026-01-01..; a tranche ending on 2025-12-20 leaves 12 days between the
+    # two. The audit judges the chunk's own days, so the tranche lands; the hole is a warning on
+    # the run, an error for `ingest check`, and a `missing` run over the whole range fills it.
+    run(tmp_lake_ctx, oasis, date(2026, 1, 1))
+    oasis.calls.clear()
+    result = run(tmp_lake_ctx, oasis, date(2025, 12, 1), date(2025, 12, 20))
+    assert result.ok and result.requests == 1 and result.rows_added == 19 * 96
+    assert days_held(tmp_lake_ctx, "2025") == [f"2025-12-{d:02d}" for d in range(1, 20)]
+    assert [p for p in result.problems if not p.startswith("warn: stale")] == [
+        "warn: 12 short day(s) outside the chunk in the file's trailing 45 days, first 2025-12-20"
+    ]
+    hole = core.check_one("fmm_lmp", ctx=tmp_lake_ctx, now=oasis.now)
+    assert len(hole) == 12 and hole[0] == "day 2025-12-20 has 0 intervals, expected 96"
+    oasis.calls.clear()
+    filled = run(tmp_lake_ctx, oasis, date(2025, 12, 1))
+    assert filled.ok and filled.rows_added == 12 * 96
+    assert oasis.calls == [
+        (date(2025, 12, 26), date(2026, 1, 20)),
+        (date(2025, 12, 1), date(2025, 12, 26)),
+    ]
+    assert core.check_one("fmm_lmp", ctx=tmp_lake_ctx, now=oasis.now) == []
+
+
+def test_a_hole_wider_than_a_chunk_is_filled_by_the_chunks_of_one_missing_run(tmp_lake_ctx, oasis):
+    # Seven days deleted across the chunk boundary at 2026-01-14: the forward chunk lands first
+    # although the older half of the hole is still open, then the backward chunk closes it.
+    run(tmp_lake_ctx, oasis, date(2025, 12, 20))
+    path = node_dir(tmp_lake_ctx) / "2026.csv"
+    table = pd.read_csv(path, dtype=str)
+    hole = table["ts_utc"].str[:10].between("2026-01-10", "2026-01-16")
+    assert hole.sum() == 7 * 96
+    table[~hole].to_csv(path, index=False)
+    oasis.calls.clear()
+    result = run(tmp_lake_ctx, oasis, date(2025, 12, 20))
+    assert result.ok and result.requests == 2 and result.rows_added == 7 * 96
+    assert oasis.calls == [
+        (date(2026, 1, 14), date(2026, 1, 21)),
+        (date(2025, 12, 20), date(2026, 1, 14)),
+    ]
+    assert result.problems == []
+    assert core.check_one("fmm_lmp", ctx=tmp_lake_ctx, now=oasis.now) == []
+    oasis.calls.clear()
+    assert run(tmp_lake_ctx, oasis, date(2025, 12, 20)).requests == 0

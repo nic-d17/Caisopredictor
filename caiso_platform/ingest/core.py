@@ -409,8 +409,10 @@ class _Run:
         compare = list(self.spec.value_columns)
         return upsert_csv(self.staged, rows, self.spec.key, compare=compare)
 
-    def audit(self) -> list[str]:
-        return check_one(self.spec.name, path=self.staged, ctx=self.ctx, now=self.now)
+    def audit(self, window: tuple[date, date] | None = None) -> list[str]:
+        return check_one(
+            self.spec.name, path=self.staged, ctx=self.ctx, now=self.now, window=window
+        )
 
     def table(self) -> pd.DataFrame | None:
         return _read_table(self.spec, self.staged)
@@ -422,8 +424,8 @@ def _ordered(
     """The order chunks are fetched in, as (a, b, forward). FMM history is fetched newest first
     so the chunks that matter most land first and progress persists; but a chunk that touches or
     follows the file's last day is fetched oldest first, so the file grows contiguously at its
-    tail and the audit's trailing-window rule never sees a hole the run itself opened. Other
-    sources go oldest first throughout."""
+    tail and a run that stops early leaves no hole between the old tail and the newest chunk.
+    Other sources go oldest first throughout."""
     if spec.host != "oasis":
         return [(a, b, True) for a, b in windows]
     tail = None
@@ -585,7 +587,7 @@ def _window_ingest(
             counts = _day_counts(spec, run.table())
             if spec.partition == "year":
                 known = _prune_known_gaps(run.staged, run.ctx.node, counts.get((), {}))
-            problems = run.audit()
+            problems = run.audit(window=(a, b))
         except Exception as exc:  # noqa: BLE001 - reported, never raised past the published files
             run.problems.append(f"{label}: {exc}")
             ok = False
@@ -740,11 +742,18 @@ def _check_sites(spec: SourceSpec, df: pd.DataFrame, ts: pd.Series) -> list[str]
     return problems
 
 
-def _check_fmm_days(ts: pd.Series, node_dir: Path, node: str) -> list[str]:
+def _check_fmm_days(
+    ts: pd.Series, node_dir: Path, node: str, window: tuple[date, date] | None = None
+) -> list[str]:
     """96 intervals on every complete UTC day of the trailing 45 days. The newest UTC day of the
     file is partial by construction (a window ends at the current day, whose intervals are
-    published through the day) and is not judged. A day listed in known_gaps.csv is a warning."""
+    published through the day) and is not judged. A day listed in known_gaps.csv is a warning.
+    With `window`, the chunk an ingest has just landed, only its days can fail: a hole elsewhere
+    in the file is not the chunk's doing and is reported as one warning, so an older tranche
+    lands whether or not it touches the existing data, and a hole wider than one chunk is filled
+    chunk by chunk; `ingest check`, without a window, reports every short day as an error."""
     problems = []
+    outside = []
     days = _utc_dates(ts)
     last = days.max()
     counts = days.value_counts()
@@ -755,9 +764,16 @@ def _check_fmm_days(ts: pd.Series, node_dir: Path, node: str) -> list[str]:
         if n != ROWS_PER_DAY["15min"]:
             if day in known:
                 problems.append(f"warn: short day {day} n={n} (known gap)")
+            elif window is not None and not (window[0] <= day < window[1]):
+                outside.append(day)
             else:
                 problems.append(f"day {day} has {n} intervals, expected 96")
         day += timedelta(days=1)
+    if outside:
+        problems.append(
+            f"warn: {len(outside)} short day(s) outside the chunk in the file's trailing "
+            f"{TRAILING_GRID_DAYS} days, first {outside[0]}"
+        )
     return problems
 
 
@@ -809,13 +825,16 @@ def check_one(
     path: Path | None = None,
     ctx: BuildContext | None = None,
     now: datetime | None = None,
+    window: tuple[date, date] | None = None,
 ) -> list[str]:
     """Audit one source; returns problems, of which those prefixed `warn: ` do not block.
 
     `path` overrides the registry location (the staged copy during ingest, or a copy of the
     dataset); for fmm_lmp it is the node directory and known_gaps.csv is read from its parent.
     The row count is compared with the published file, so a staged result that lost rows is
-    refused. Read-only for every source.
+    refused. `window` is the half-open UTC date range an ingest is auditing: only FMM days
+    inside it fail the day-completeness rule, short days elsewhere are a warning (the whole
+    trailing window is judged without it). Read-only for every source.
     """
     spec = registry.get(name)
     ctx = ctx or default_context()
@@ -869,7 +888,7 @@ def check_one(
         if index.is_unique and spec.group_columns:
             problems.extend(_check_sites(spec, df, ts))
         elif index.is_unique and spec.step == "15min":
-            problems.extend(_check_fmm_days(ts, target, ctx.node))
+            problems.extend(_check_fmm_days(ts, target, ctx.node, window))
         elif index.is_unique and spec.step == "1h":
             problems.extend(_check_hourly_tail(ts))
         elif index.is_unique and spec.step == "1D":
