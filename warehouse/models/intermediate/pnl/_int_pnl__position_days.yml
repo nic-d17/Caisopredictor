@@ -1,0 +1,117 @@
+version: 2
+models:
+  - name: int_pnl__position_days
+    description: >
+      The spine of the daily PnL table: one row per operating date, book, strategy, asset and
+      forecast source on which a position exists, whether or not the day produced a ledger
+      line. Storage: every row of the dispatch control table, idle days included. Trading:
+      every distinct bid day of a strategy and source. Supply: every Pacific day on which a
+      portfolio resource has a priced hour for every hour of the day, so the partial first and
+      last days of the day-ahead cache are not position-days. `has_all_prices` is true when
+      every position hour has the price its book settles on (storage and supply: the day-ahead
+      price; trading: the day-ahead price and four fifteen-minute intervals).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [opr_date, book, strategy_id, asset_id, forecast_source]
+    columns:
+      - name: opr_date
+        description: '{{ doc("opr_date") }}'
+        data_tests: [not_null]
+      - name: book
+        description: '{{ doc("book") }}'
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [trading, storage, supply]}
+      - name: strategy_id
+        description: '{{ doc("strategy_id") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: asset_id
+        description: '{{ doc("asset_id") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_asset'), field: asset_id}
+      - name: forecast_source
+        description: '{{ doc("forecast_source") }}'
+        data_tests: [not_null]
+      - name: node
+        description: '{{ doc("node") }}'
+      - name: n_position_hours
+        description: >
+          Hours with a position on the day: the day's hours for storage and supply, the bid
+          hours for trading (24 for a band-fade day whether or not a bid cleared).
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 1, max_value: 25}
+      - name: has_all_prices
+        description: Every position hour has the price its book settles on.
+        data_tests: [not_null]
+
+unit_tests:
+  - name: int_pnl__position_days__idle_and_curtailed_days_are_position_days
+    description: >
+      An idle battery day (zero energy) and an all-curtailed supply day (zero delivered MW)
+      each get a spine row; a battery day with a missing price has has_all_prices false; a
+      trading day with a missing fifteen-minute price has has_all_prices false; a supply day
+      with fewer priced hours than the day holds is not a position-day.
+    model: int_pnl__position_days
+    given:
+      - input: ref('stg_positions__battery_dispatch_control')
+        rows:
+          - {asset_id: b, strategy_id: perfect_foresight, forecast_source: none, target_date: 2025-06-20, n_hours: 24}
+          - {asset_id: b, strategy_id: model_p50, forecast_source: live, target_date: 2025-06-21, n_hours: 24}
+      - input: ref('battery_assets')
+        rows:
+          - {asset_id: b, node: HUB}
+      - input: ref('stg_positions__battery_dispatch')
+        format: sql
+        rows: |
+          select 'b' as asset_id, 'perfect_foresight' as strategy_id, 'none' as forecast_source,
+                 cast('2025-06-20' as date) as target_date, ts_utc, 0.0 as charge_mw, 0.0 as discharge_mw
+          from (select unnest(generate_series(timestamptz '2025-06-20 07:00:00+00', timestamptz '2025-06-21 06:00:00+00', interval 1 hour)) as ts_utc)
+          union all
+          select 'b', 'model_p50', 'live', cast('2025-06-21' as date), ts_utc, 10.0, 0.0
+          from (select unnest(generate_series(timestamptz '2025-06-21 07:00:00+00', timestamptz '2025-06-22 06:00:00+00', interval 1 hour)) as ts_utc)
+      - input: ref('fct_dam_prices_hourly')
+        format: sql
+        rows: |
+          select 'HUB' as node, ts_utc, 20.0 as lmp_usd_mwh
+          from (select unnest(generate_series(timestamptz '2025-06-20 07:00:00+00', timestamptz '2025-06-21 06:00:00+00', interval 1 hour)) as ts_utc)
+      - input: ref('int_trading__cleared_bids')
+        rows:
+          - {strategy_id: band_fade_k100, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 07:00:00+00", da_lmp_usd_mwh: 20.0, rt_fmm_lmp_usd_mwh: 19.0}
+          - {strategy_id: band_fade_k100, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 08:00:00+00", da_lmp_usd_mwh: 20.0, rt_fmm_lmp_usd_mwh: 19.0}
+          - {strategy_id: band_fade_k100, forecast_source: replay, node: HUB, target_date: 2025-06-21, ts_utc: "2025-06-21 07:00:00+00", da_lmp_usd_mwh: 20.0, rt_fmm_lmp_usd_mwh: null}
+          - {strategy_id: band_fade_k100, forecast_source: replay, node: HUB, target_date: 2025-06-21, ts_utc: "2025-06-21 08:00:00+00", da_lmp_usd_mwh: 20.0, rt_fmm_lmp_usd_mwh: 19.0}
+      - input: ref('int_supply__delivered_hourly')
+        format: sql
+        rows: |
+          select 'r1' as resource_id, 'curtail_negative' as strategy_id, 'HUB' as node, ts_utc, 0.0 as delivered_mw
+          from (select unnest(generate_series(timestamptz '2025-06-20 07:00:00+00', timestamptz '2025-06-21 06:00:00+00', interval 1 hour)) as ts_utc)
+          union all
+          select 'r1', 'curtail_negative', 'HUB', ts_utc, 50.0
+          from (select unnest(generate_series(timestamptz '2025-06-21 07:00:00+00', timestamptz '2025-06-21 23:00:00+00', interval 1 hour)) as ts_utc)
+      - input: ref('stg_resources__registry')
+        rows:
+          - {resource_id: r1, origin: portfolio}
+      - input: ref('dim_hour')
+        format: sql
+        rows: |
+          select ts_utc, cast('2025-06-20' as date) as opr_date, 24 as hours_in_day
+          from (select unnest(generate_series(timestamptz '2025-06-20 07:00:00+00', timestamptz '2025-06-21 06:00:00+00', interval 1 hour)) as ts_utc)
+          union all
+          select ts_utc, cast('2025-06-21' as date), 24
+          from (select unnest(generate_series(timestamptz '2025-06-21 07:00:00+00', timestamptz '2025-06-22 06:00:00+00', interval 1 hour)) as ts_utc)
+    expect:
+      rows:
+        - {opr_date: 2025-06-20, book: storage, strategy_id: perfect_foresight, asset_id: b, forecast_source: none, node: HUB, n_position_hours: 24, has_all_prices: true}
+        - {opr_date: 2025-06-21, book: storage, strategy_id: model_p50, asset_id: b, forecast_source: live, node: HUB, n_position_hours: 24, has_all_prices: false}
+        - {opr_date: 2025-06-20, book: trading, strategy_id: band_fade_k100, asset_id: virtual_sp15_1mw, forecast_source: replay, node: HUB, n_position_hours: 2, has_all_prices: true}
+        - {opr_date: 2025-06-21, book: trading, strategy_id: band_fade_k100, asset_id: virtual_sp15_1mw, forecast_source: replay, node: HUB, n_position_hours: 2, has_all_prices: false}
+        - {opr_date: 2025-06-20, book: supply, strategy_id: curtail_negative, asset_id: r1, forecast_source: none, node: HUB, n_position_hours: 24, has_all_prices: true}

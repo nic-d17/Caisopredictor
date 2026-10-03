@@ -1,20 +1,90 @@
 version: 2
 models:
   - name: int_ledger__storage
-    description: Settlement lines of the storage book. Column list and types are the ledger contract (macros/ledger.sql).
+    description: >
+      Settlement lines of the storage book: `book = storage`, `asset_id` = the battery, up to
+      three lines per dispatched hour. `DA_ENERGY` / `discharge` sells the discharged energy
+      at the day-ahead price, `DA_ENERGY` / `charge` buys the charged energy (negative
+      energy) at the same price, and `DEGRADATION` / `degradation` charges the asset's $/MWh
+      on the discharged energy as a non-cash line (`is_cash = false`,
+      `price_status = not_applicable`). The committed schedule is treated as a day-ahead
+      schedule delivered exactly, so there is no real-time line. Hours whose day-ahead price is
+      not in the cache keep their energy lines with a null price and amount
+      (`price_status = missing`). Over a day the lines sum to `battery_sim.settle`. Column list
+      and types are the ledger contract (macros/ledger.sql).
     config:
       contract: {enforced: true}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [asset_id, strategy_id, forecast_source, ts_utc, charge_type, leg]
     columns:
-      - {name: book, data_type: varchar}
-      - {name: strategy_id, data_type: varchar}
-      - {name: asset_id, data_type: varchar}
-      - {name: forecast_source, data_type: varchar}
-      - {name: node, data_type: varchar}
-      - {name: ts_utc, data_type: timestamptz}
-      - {name: charge_type, data_type: varchar}
-      - {name: leg, data_type: varchar}
-      - {name: energy_mwh, data_type: double}
-      - {name: price_usd_mwh, data_type: double}
-      - {name: amount_usd, data_type: double}
-      - {name: is_cash, data_type: boolean}
-      - {name: price_status, data_type: varchar}
+      - {name: book, data_type: varchar, description: '{{ doc("book") }}'}
+      - name: strategy_id
+        data_type: varchar
+        description: '{{ doc("strategy_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: asset_id
+        data_type: varchar
+        description: '{{ doc("asset_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_asset'), field: asset_id}
+      - {name: forecast_source, data_type: varchar, description: '{{ doc("forecast_source") }}'}
+      - {name: node, data_type: varchar, description: '{{ doc("node") }}'}
+      - {name: ts_utc, data_type: timestamptz, description: '{{ doc("ts_utc") }}'}
+      - name: charge_type
+        data_type: varchar
+        description: "`DA_ENERGY` or `DEGRADATION`."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [DA_ENERGY, DEGRADATION]}
+      - name: leg
+        data_type: varchar
+        description: "`discharge`, `charge` or `degradation`."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [discharge, charge, degradation]}
+      - {name: energy_mwh, data_type: double, description: '{{ doc("sign_convention") }} The degradation line carries the discharged MWh.'}
+      - {name: price_usd_mwh, data_type: double, description: "Day-ahead price on the energy lines (null until published); minus the degradation cost on the degradation line."}
+      - {name: amount_usd, data_type: double, description: "energy_mwh * price_usd_mwh; null while the price is."}
+      - {name: is_cash, data_type: boolean, description: "False on the degradation line."}
+      - {name: price_status, data_type: varchar, description: '{{ doc("price_status") }}'}
+
+unit_tests:
+  - name: int_ledger__storage__charge_discharge_degradation
+    description: >
+      A discharging hour gives an energy line and a non-cash degradation line; a charging hour
+      gives one negative energy line; an hour that charges and discharges at once gives all
+      three; an hour without a day-ahead price keeps its lines with a null price and amount;
+      an idle hour gives nothing.
+    model: int_ledger__storage
+    given:
+      - input: ref('stg_positions__battery_dispatch')
+        rows:
+          - {asset_id: b, strategy_id: model_p50, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 07:00:00+00", charge_mw: 0.0, discharge_mw: 100.0}
+          - {asset_id: b, strategy_id: model_p50, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 08:00:00+00", charge_mw: 100.0, discharge_mw: 0.0}
+          - {asset_id: b, strategy_id: model_p50, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 09:00:00+00", charge_mw: 50.0, discharge_mw: 50.0}
+          - {asset_id: b, strategy_id: model_p50, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 10:00:00+00", charge_mw: 0.0, discharge_mw: 80.0}
+          - {asset_id: b, strategy_id: model_p50, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 11:00:00+00", charge_mw: 0.0, discharge_mw: 0.0}
+      - input: ref('battery_assets')
+        rows:
+          - {asset_id: b, node: HUB, degradation_usd_mwh: 3.0}
+      - input: ref('fct_dam_prices_hourly')
+        rows:
+          - {node: HUB, ts_utc: "2025-06-20 07:00:00+00", lmp_usd_mwh: 60.0}
+          - {node: HUB, ts_utc: "2025-06-20 08:00:00+00", lmp_usd_mwh: 10.0}
+          - {node: HUB, ts_utc: "2025-06-20 09:00:00+00", lmp_usd_mwh: -30.0}
+          - {node: HUB, ts_utc: "2025-06-20 11:00:00+00", lmp_usd_mwh: 25.0}
+    expect:
+      rows:
+        - {ts_utc: "2025-06-20 07:00:00+00", charge_type: DA_ENERGY, leg: discharge, energy_mwh: 100.0, price_usd_mwh: 60.0, amount_usd: 6000.0, is_cash: true, price_status: first_fetch}
+        - {ts_utc: "2025-06-20 07:00:00+00", charge_type: DEGRADATION, leg: degradation, energy_mwh: 100.0, price_usd_mwh: -3.0, amount_usd: -300.0, is_cash: false, price_status: not_applicable}
+        - {ts_utc: "2025-06-20 08:00:00+00", charge_type: DA_ENERGY, leg: charge, energy_mwh: -100.0, price_usd_mwh: 10.0, amount_usd: -1000.0, is_cash: true, price_status: first_fetch}
+        - {ts_utc: "2025-06-20 09:00:00+00", charge_type: DA_ENERGY, leg: discharge, energy_mwh: 50.0, price_usd_mwh: -30.0, amount_usd: -1500.0, is_cash: true, price_status: first_fetch}
+        - {ts_utc: "2025-06-20 09:00:00+00", charge_type: DA_ENERGY, leg: charge, energy_mwh: -50.0, price_usd_mwh: -30.0, amount_usd: 1500.0, is_cash: true, price_status: first_fetch}
+        - {ts_utc: "2025-06-20 09:00:00+00", charge_type: DEGRADATION, leg: degradation, energy_mwh: 50.0, price_usd_mwh: -3.0, amount_usd: -150.0, is_cash: false, price_status: not_applicable}
+        - {ts_utc: "2025-06-20 10:00:00+00", charge_type: DA_ENERGY, leg: discharge, energy_mwh: 80.0, price_usd_mwh: null, amount_usd: null, is_cash: true, price_status: missing}
+        - {ts_utc: "2025-06-20 10:00:00+00", charge_type: DEGRADATION, leg: degradation, energy_mwh: 80.0, price_usd_mwh: -3.0, amount_usd: -240.0, is_cash: false, price_status: not_applicable}

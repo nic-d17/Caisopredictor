@@ -1,0 +1,81 @@
+version: 2
+sources:
+  - name: positions
+    description: >
+      The simulated paper positions of the trading and storage books, landed as typed Parquet
+      under lake/derived/positions/ by `python -m caiso_platform facts bids dispatch` (part of
+      `make warehouse`; gitignored and rebuilt by every build). Python decides the positions
+      from information available before the 10:00 Pacific bid deadline of the day before
+      delivery; every dollar is computed in the warehouse. Bids carry an information stamp
+      (`info_cutoff_utc`, the forecast's issue instant, the last day-ahead hour a baseline
+      read); dispatch carries the decision price it was committed on and a per-day control
+      total settled through battery_sim, which the ledger is reconciled against.
+    config:
+      meta:
+        formatter: oldstyle
+    tables:
+      - name: virtual_bids
+        description: >
+          One row per strategy, forecast source, hour and side: a 1 MW virtual bid at the
+          SP15 hub. Band-fade strategies bid both sides of every hour whose forecast quantiles
+          rise strictly; the naive band baseline does the same on the trailing 28 days of
+          day-ahead prices; always-supply offers one price-taking MW every hour.
+        config:
+          meta:
+            external_location: "read_parquet('{{ var('derived_dir') }}/positions/virtual_bids.parquet')"
+        columns:
+          - {name: strategy_id, description: '{{ doc("strategy_id") }}'}
+          - {name: forecast_source, description: '{{ doc("forecast_source") }}'}
+          - {name: node, description: '{{ doc("node") }}'}
+          - {name: target_date, description: "Pacific delivery date."}
+          - {name: ts_utc, description: '{{ doc("ts_utc") }}'}
+          - {name: side, description: "`supply` (sell day-ahead, buy back in real time) or `demand` (the mirror)."}
+          - {name: bid_mw, description: "Bid size, MW; 1.0 for every strategy (the tariff's minimum segment)."}
+          - {name: limit_price_usd_mwh, description: "Offer price (supply) or bid price (demand), $/MWh; null for a price taker."}
+          - {name: info_cutoff_utc, description: "The bid deadline of the delivery date: 10:00 Pacific on the day before, as a UTC instant. Nothing published later is used."}
+          - {name: forecast_issued_at_utc, description: "Issue instant of the live forecast the bid was built on; null for replay rows and baselines."}
+          - {name: info_max_da_ts_utc, description: "The latest day-ahead hour a baseline read when forming the bid (the naive band); null otherwise."}
+      - name: battery_dispatch
+        description: >
+          One row per asset, strategy, forecast source and hour: the schedule the daily LP
+          committed on the decision price, with the state of charge at the end of the hour.
+          Hours with no dispatch are present with zeros.
+        config:
+          meta:
+            external_location: "read_parquet('{{ var('derived_dir') }}/positions/battery_dispatch.parquet')"
+        columns:
+          - {name: asset_id, description: '{{ doc("asset_id") }}'}
+          - {name: strategy_id, description: '{{ doc("strategy_id") }}'}
+          - {name: forecast_source, description: '{{ doc("forecast_source") }}'}
+          - {name: node, description: '{{ doc("node") }}'}
+          - {name: target_date, description: "Pacific delivery date."}
+          - {name: ts_utc, description: '{{ doc("ts_utc") }}'}
+          - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+          - {name: decision_price_usd_mwh, description: "The price the schedule was optimised on, $/MWh: a forecast, a lagged price or (for the bound) the actual price."}
+          - {name: charge_mw, description: "Charging power, MW (hourly, so also MWh); non-negative."}
+          - {name: discharge_mw, description: "Discharging power, MW; non-negative. Both can be positive in one hour at deeply negative prices."}
+          - {name: soc_mwh, description: "Stored energy at the end of the hour, MWh: soc0 * energy + cumsum(sqrt(rte) * charge - discharge / sqrt(rte))."}
+      - name: battery_dispatch_control
+        description: >
+          One row per asset, strategy, forecast source and day, idle days included: the day's
+          hours, charged and discharged MWh, the settlement of the schedule at the actual
+          day-ahead prices through `battery_sim.settle` (null while those prices are not all in
+          the cache) and the six asset parameters the LP ran with.
+        config:
+          meta:
+            external_location: "read_parquet('{{ var('derived_dir') }}/positions/battery_dispatch_control.parquet')"
+        columns:
+          - {name: asset_id, description: '{{ doc("asset_id") }}'}
+          - {name: strategy_id, description: '{{ doc("strategy_id") }}'}
+          - {name: forecast_source, description: '{{ doc("forecast_source") }}'}
+          - {name: target_date, description: "Pacific delivery date."}
+          - {name: n_hours, description: "Hours of the day: 23, 24 or 25."}
+          - {name: charge_mwh, description: "Energy charged over the day, MWh."}
+          - {name: discharge_mwh, description: "Energy discharged over the day, MWh."}
+          - {name: settle_usd, description: "sum(actual * (discharge - charge)) - degradation * sum(discharge) at the actual day-ahead prices, $; null while the day's prices are not all published."}
+          - {name: power_mw, description: "Power rating the LP ran with, MW."}
+          - {name: energy_mwh, description: "Stored-energy capacity, MWh."}
+          - {name: rte, description: "Round-trip efficiency, split symmetrically between charge and discharge."}
+          - {name: cycles_per_day, description: "Daily throughput cap: discharged MWh <= cycles_per_day * energy_mwh."}
+          - {name: degradation_usd_mwh, description: "Non-cash cost per discharged MWh, $/MWh."}
+          - {name: soc0_frac, description: "State of charge at the start and end of every day, as a fraction of energy_mwh."}
