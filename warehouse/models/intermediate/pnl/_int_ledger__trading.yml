@@ -1,20 +1,77 @@
 version: 2
 models:
   - name: int_ledger__trading
-    description: Settlement lines of the trading book. Column list and types are the ledger contract (macros/ledger.sql).
+    description: >
+      Settlement lines of the trading book: `book = trading`, `asset_id = virtual_sp15_1mw`,
+      two lines per cleared virtual bid. `DA_ENERGY` / `award` carries the signed award at
+      the cleared day-ahead price (`price_status = first_fetch`); `RT_FMM` / `liquidation`
+      carries the opposite energy at the simple mean of the four fifteen-minute prices of the
+      hour, with a null price and amount until all four exist and the fifteen-minute price's
+      own status (`final` or `provisional`) otherwise. Bids that did not clear, and bids whose
+      day-ahead price is unpublished, have no line. Column list and types are the ledger
+      contract (macros/ledger.sql).
     config:
       contract: {enforced: true}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [strategy_id, forecast_source, ts_utc, charge_type, leg]
     columns:
-      - {name: book, data_type: varchar}
-      - {name: strategy_id, data_type: varchar}
-      - {name: asset_id, data_type: varchar}
-      - {name: forecast_source, data_type: varchar}
-      - {name: node, data_type: varchar}
-      - {name: ts_utc, data_type: timestamptz}
-      - {name: charge_type, data_type: varchar}
-      - {name: leg, data_type: varchar}
-      - {name: energy_mwh, data_type: double}
-      - {name: price_usd_mwh, data_type: double}
-      - {name: amount_usd, data_type: double}
-      - {name: is_cash, data_type: boolean}
-      - {name: price_status, data_type: varchar}
+      - {name: book, data_type: varchar, description: '{{ doc("book") }}'}
+      - name: strategy_id
+        data_type: varchar
+        description: '{{ doc("strategy_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: asset_id
+        data_type: varchar
+        description: '{{ doc("asset_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_asset'), field: asset_id}
+      - {name: forecast_source, data_type: varchar, description: '{{ doc("forecast_source") }}'}
+      - {name: node, data_type: varchar, description: '{{ doc("node") }}'}
+      - {name: ts_utc, data_type: timestamptz, description: '{{ doc("ts_utc") }}'}
+      - name: charge_type
+        data_type: varchar
+        description: "`DA_ENERGY` (the award) or `RT_FMM` (the liquidation)."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [DA_ENERGY, RT_FMM]}
+      - name: leg
+        data_type: varchar
+        description: "`award` or `liquidation`."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [award, liquidation]}
+      - {name: energy_mwh, data_type: double, description: '{{ doc("sign_convention") }}'}
+      - {name: price_usd_mwh, data_type: double, description: "Day-ahead price on the award, hourly fifteen-minute mean on the liquidation; null until published."}
+      - {name: amount_usd, data_type: double, description: "energy_mwh * price_usd_mwh, cash received by the book; null while the price is."}
+      - {name: is_cash, data_type: boolean, description: "True on both legs."}
+      - {name: price_status, data_type: varchar, description: '{{ doc("price_status") }}'}
+
+unit_tests:
+  - name: int_ledger__trading__leg_signs_and_unsettled_liquidation
+    description: >
+      A cleared supply bid sells 1 MWh day-ahead and buys it back in real time; a cleared
+      demand bid is the mirror; a cleared hour without four fifteen-minute intervals keeps its
+      award and carries a liquidation with a null price and amount; bids that did not clear,
+      or whose clearing is unknown, produce nothing.
+    model: int_ledger__trading
+    given:
+      - input: ref('int_trading__cleared_bids')
+        rows:
+          - {strategy_id: s, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 07:00:00+00", side: supply, position_mw: 1.0, da_lmp_usd_mwh: 50.0, rt_fmm_lmp_usd_mwh: 45.0, rt_price_status: final}
+          - {strategy_id: s, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 08:00:00+00", side: demand, position_mw: -1.0, da_lmp_usd_mwh: 30.0, rt_fmm_lmp_usd_mwh: 35.0, rt_price_status: provisional}
+          - {strategy_id: s, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 09:00:00+00", side: supply, position_mw: 1.0, da_lmp_usd_mwh: 60.0, rt_fmm_lmp_usd_mwh: null, rt_price_status: missing}
+          - {strategy_id: s, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 10:00:00+00", side: supply, position_mw: 0.0, da_lmp_usd_mwh: 20.0, rt_fmm_lmp_usd_mwh: 21.0, rt_price_status: final}
+          - {strategy_id: s, forecast_source: replay, node: HUB, ts_utc: "2025-06-20 11:00:00+00", side: supply, position_mw: null, da_lmp_usd_mwh: null, rt_fmm_lmp_usd_mwh: null, rt_price_status: missing}
+    expect:
+      rows:
+        - {ts_utc: "2025-06-20 07:00:00+00", charge_type: DA_ENERGY, leg: award, energy_mwh: 1.0, price_usd_mwh: 50.0, amount_usd: 50.0, is_cash: true, price_status: first_fetch, asset_id: virtual_sp15_1mw, book: trading}
+        - {ts_utc: "2025-06-20 07:00:00+00", charge_type: RT_FMM, leg: liquidation, energy_mwh: -1.0, price_usd_mwh: 45.0, amount_usd: -45.0, is_cash: true, price_status: final, asset_id: virtual_sp15_1mw, book: trading}
+        - {ts_utc: "2025-06-20 08:00:00+00", charge_type: DA_ENERGY, leg: award, energy_mwh: -1.0, price_usd_mwh: 30.0, amount_usd: -30.0, is_cash: true, price_status: first_fetch, asset_id: virtual_sp15_1mw, book: trading}
+        - {ts_utc: "2025-06-20 08:00:00+00", charge_type: RT_FMM, leg: liquidation, energy_mwh: 1.0, price_usd_mwh: 35.0, amount_usd: 35.0, is_cash: true, price_status: provisional, asset_id: virtual_sp15_1mw, book: trading}
+        - {ts_utc: "2025-06-20 09:00:00+00", charge_type: DA_ENERGY, leg: award, energy_mwh: 1.0, price_usd_mwh: 60.0, amount_usd: 60.0, is_cash: true, price_status: first_fetch, asset_id: virtual_sp15_1mw, book: trading}
+        - {ts_utc: "2025-06-20 09:00:00+00", charge_type: RT_FMM, leg: liquidation, energy_mwh: -1.0, price_usd_mwh: null, amount_usd: null, is_cash: true, price_status: missing, asset_id: virtual_sp15_1mw, book: trading}

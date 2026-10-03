@@ -1,0 +1,93 @@
+version: 2
+models:
+  - name: int_trading__cleared_bids
+    description: >
+      Every virtual bid joined to the published prices of its hour, with the clearing
+      decision: supply clears when the day-ahead price is strictly above the offer, demand
+      when it is strictly below the bid, a null limit always; a tie does not clear. While the
+      day-ahead price is not published `cleared_mw` is null and `clearing_status` is `pending`.
+      `position_mw` is the signed award (supply positive). The award is paid the cleared
+      day-ahead price, never the bid price.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [strategy_id, forecast_source, ts_utc, side]
+    columns:
+      - name: strategy_id
+        description: '{{ doc("strategy_id") }}'
+        data_tests: [not_null]
+      - name: forecast_source
+        description: '{{ doc("forecast_source") }}'
+        data_tests: [not_null]
+      - name: node
+        description: '{{ doc("node") }}'
+      - name: target_date
+        description: Pacific delivery date.
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests: [not_null]
+      - name: side
+        description: "`supply` or `demand`."
+      - name: bid_mw
+        description: Bid size, MW.
+      - name: limit_price_usd_mwh
+        description: Offer or bid price, $/MWh; null for a price taker.
+      - name: info_cutoff_utc
+        description: The bid deadline of the delivery date as a UTC instant.
+      - name: forecast_issued_at_utc
+        description: Issue instant of the live forecast behind the bid; null otherwise.
+      - name: info_max_da_ts_utc
+        description: The latest day-ahead hour the naive band read; null otherwise.
+      - name: da_lmp_usd_mwh
+        description: Day-ahead hub price of the hour, $/MWh; null while unpublished.
+      - name: rt_fmm_lmp_usd_mwh
+        description: Simple mean of the four fifteen-minute prices of the hour, $/MWh; null unless all four exist.
+      - name: rt_price_status
+        description: "`final`, `provisional` or `missing` (fewer than four intervals, or no price row at all)."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [final, provisional, missing]}
+      - name: cleared_mw
+        description: "bid_mw when the bid clears, 0 when it does not, null while the day-ahead price is unpublished."
+      - name: position_mw
+        description: "Signed award: +cleared_mw for supply, -cleared_mw for demand."
+      - name: clearing_status
+        description: "`pending`, `cleared` or `not_cleared`."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [pending, cleared, not_cleared]}
+
+unit_tests:
+  - name: int_trading__cleared_bids__strict_inequality
+    description: >
+      Supply clears only strictly above its offer and demand only strictly below its bid; a
+      tie does not clear; a null limit always clears; an hour without a day-ahead price has
+      null clearing and is pending.
+    model: int_trading__cleared_bids
+    given:
+      - input: ref('stg_positions__virtual_bids')
+        rows:
+          - {strategy_id: s, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 07:00:00+00", side: supply, bid_mw: 1.0, limit_price_usd_mwh: 40.0}
+          - {strategy_id: s, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 08:00:00+00", side: supply, bid_mw: 1.0, limit_price_usd_mwh: 40.0}
+          - {strategy_id: s, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 09:00:00+00", side: supply, bid_mw: 1.0, limit_price_usd_mwh: 40.0}
+          - {strategy_id: s, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 07:00:00+00", side: demand, bid_mw: 1.0, limit_price_usd_mwh: 40.0}
+          - {strategy_id: s, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 08:00:00+00", side: demand, bid_mw: 1.0, limit_price_usd_mwh: 40.0}
+          - {strategy_id: s, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 09:00:00+00", side: demand, bid_mw: 1.0, limit_price_usd_mwh: 40.0}
+          - {strategy_id: always_supply, forecast_source: none, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 09:00:00+00", side: supply, bid_mw: 1.0, limit_price_usd_mwh: null}
+          - {strategy_id: s, forecast_source: replay, node: HUB, target_date: 2025-06-20, ts_utc: "2025-06-20 10:00:00+00", side: supply, bid_mw: 1.0, limit_price_usd_mwh: 40.0}
+      - input: ref('fct_prices_hourly')
+        rows:
+          - {node: HUB, ts_utc: "2025-06-20 07:00:00+00", da_lmp_usd_mwh: 50.0, rt_fmm_lmp_usd_mwh: 45.0, rt_price_status: final}
+          - {node: HUB, ts_utc: "2025-06-20 08:00:00+00", da_lmp_usd_mwh: 40.0, rt_fmm_lmp_usd_mwh: 45.0, rt_price_status: final}
+          - {node: HUB, ts_utc: "2025-06-20 09:00:00+00", da_lmp_usd_mwh: -5.0, rt_fmm_lmp_usd_mwh: null, rt_price_status: missing}
+    expect:
+      rows:
+        - {ts_utc: "2025-06-20 07:00:00+00", strategy_id: s, side: supply, cleared_mw: 1.0, position_mw: 1.0, clearing_status: cleared, rt_price_status: final}
+        - {ts_utc: "2025-06-20 08:00:00+00", strategy_id: s, side: supply, cleared_mw: 0.0, position_mw: 0.0, clearing_status: not_cleared, rt_price_status: final}
+        - {ts_utc: "2025-06-20 09:00:00+00", strategy_id: s, side: supply, cleared_mw: 0.0, position_mw: 0.0, clearing_status: not_cleared, rt_price_status: missing}
+        - {ts_utc: "2025-06-20 07:00:00+00", strategy_id: s, side: demand, cleared_mw: 0.0, position_mw: 0.0, clearing_status: not_cleared, rt_price_status: final}
+        - {ts_utc: "2025-06-20 08:00:00+00", strategy_id: s, side: demand, cleared_mw: 0.0, position_mw: 0.0, clearing_status: not_cleared, rt_price_status: final}
+        - {ts_utc: "2025-06-20 09:00:00+00", strategy_id: s, side: demand, cleared_mw: 1.0, position_mw: -1.0, clearing_status: cleared, rt_price_status: missing}
+        - {ts_utc: "2025-06-20 09:00:00+00", strategy_id: always_supply, side: supply, cleared_mw: 1.0, position_mw: 1.0, clearing_status: cleared, rt_price_status: missing}
+        - {ts_utc: "2025-06-20 10:00:00+00", strategy_id: s, side: supply, cleared_mw: null, position_mw: null, clearing_status: pending, rt_price_status: missing}

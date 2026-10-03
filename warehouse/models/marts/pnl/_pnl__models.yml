@@ -1,7 +1,10 @@
 version: 2
 models:
   - name: dim_strategy
-    description: Strategies, sensitivities, baselines and bounds of the three simulated books.
+    description: >
+      Strategies, sensitivities, baselines and bounds of the three simulated books, from the
+      `strategies` seed. Exactly one strategy per book is the book of record; the rest are
+      reported next to it and never selected after the fact.
     config:
       contract: {enforced: true}
       meta: {grain: "one row per strategy, sensitivity, baseline or bound"}
@@ -9,78 +12,431 @@ models:
       - type: primary_key
         columns: [strategy_id]
     columns:
-      - {name: strategy_id, data_type: varchar, constraints: [{type: not_null}]}
-      - {name: book, data_type: varchar}
-      - {name: role, data_type: varchar}
-      - {name: is_book_of_record, data_type: boolean}
-      - {name: information_set, data_type: varchar}
-      - {name: band_k, data_type: double}
-      - {name: offer_floor_usd_mwh, data_type: double}
+      - {name: strategy_id, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("strategy_id") }}'}
+      - {name: book, data_type: varchar, description: '{{ doc("book") }}'}
+      - {name: role, data_type: varchar, description: "`strategy`, `sensitivity`, `baseline` or `bound`."}
+      - {name: is_book_of_record, data_type: boolean, description: "True for the one strategy per book whose figures are the book's headline."}
+      - {name: information_set, data_type: varchar, description: "`forecast` (a price forecast issued before the deadline), `history` (published prices only), `actual` (the delivery day's own prices: a bound) or `hindcast` (simulated generation against cleared prices)."}
+      - {name: band_k, data_type: double, description: "Band-fade limit multiplier: supply at p50 + k (p90 - p50), demand at p50 - k (p50 - p10)."}
+      - {name: offer_floor_usd_mwh, data_type: double, description: "Supply strategies: do not sell below this price; null delivers everything."}
       - {name: description, data_type: varchar}
+
+  - name: dim_asset
+    description: >
+      Everything that holds a position: the batteries of the `battery_assets` seed, every
+      simulated resource in the landed registry (portfolio and ad hoc) and the trading book's
+      1 MW virtual position, which is a paper position rather than a resource.
+    config:
+      meta: {grain: "one row per asset: battery, simulated resource or virtual position"}
+    data_tests:
+      - dbt_utils.expression_is_true:
+          arguments: {expression: "capacity_mw > 0"}
+    columns:
+      - name: asset_id
+        description: '{{ doc("asset_id") }}'
+        data_tests: [unique, not_null]
+      - name: asset_type
+        description: "`battery`, `solar`, `wind` or `virtual`."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [battery, solar, wind, virtual]}
+      - name: book
+        description: '{{ doc("book") }}'
+        data_tests:
+          - accepted_values:
+              arguments: {values: [trading, storage, supply]}
+      - {name: node, description: '{{ doc("node") }}'}
+      - {name: capacity_mw, description: "Power rating (battery), AC rating (resource) or bid size (virtual), MW."}
+      - {name: energy_mwh, description: "Stored-energy capacity, MWh; batteries only."}
+      - {name: origin, description: "`battery_assets` (seed), `portfolio` or `adhoc` (resource registry), `trading_book` (the virtual position)."}
+      - {name: description}
+
   - name: fct_settlement_hourly
-    description: Unified settlement ledger across the trading, storage and supply books.
+    description: >
+      The unified settlement ledger: the trading, storage and supply ledgers stacked by name,
+      one row per book, strategy, asset, forecast source, hour, charge type and leg, with the
+      Pacific labels of the hour and the strategy's role. `amount_usd = energy_mwh *
+      price_usd_mwh` on every line, so PnL is a plain sum; a line whose price is not published
+      has a null amount and `is_settled = false`, never a zero. {{ doc("pnl__books") }}
     config:
       contract: {enforced: true}
       meta: {grain: "one row per book, strategy, asset, forecast source, hour, charge type and leg"}
     constraints:
       - type: primary_key
         columns: [ledger_id]
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [book, strategy_id, asset_id, forecast_source, node, ts_utc, charge_type, leg]
     columns:
-      - {name: ledger_id, data_type: varchar, constraints: [{type: not_null}]}
-      - {name: book, data_type: varchar}
-      - {name: strategy_id, data_type: varchar}
-      - {name: asset_id, data_type: varchar}
-      - {name: forecast_source, data_type: varchar}
-      - {name: node, data_type: varchar}
-      - {name: ts_utc, data_type: timestamptz}
-      - {name: opr_date, data_type: date}
-      - {name: hour_seq, data_type: integer}
-      - {name: he_pt, data_type: integer}
-      - {name: charge_type, data_type: varchar}
-      - {name: leg, data_type: varchar}
-      - {name: energy_mwh, data_type: double}
-      - {name: price_usd_mwh, data_type: double}
-      - {name: amount_usd, data_type: double}
-      - {name: is_cash, data_type: boolean}
-      - {name: is_settled, data_type: boolean}
-      - {name: price_status, data_type: varchar}
-      - {name: strategy_role, data_type: varchar}
-      - {name: is_book_of_record, data_type: boolean}
-      - {name: is_simulated, data_type: boolean}
+      - {name: ledger_id, data_type: varchar, constraints: [{type: not_null}], description: "Surrogate key of book, strategy, asset, source, node, hour, charge type and leg."}
+      - name: book
+        data_type: varchar
+        description: '{{ doc("book") }}'
+        data_tests:
+          - accepted_values:
+              arguments: {values: [trading, storage, supply]}
+      - name: strategy_id
+        data_type: varchar
+        description: '{{ doc("strategy_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: asset_id
+        data_type: varchar
+        description: '{{ doc("asset_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_asset'), field: asset_id}
+      - name: forecast_source
+        data_type: varchar
+        description: '{{ doc("forecast_source") }}'
+        data_tests:
+          - accepted_values:
+              arguments: {values: [live, replay, none]}
+      - {name: node, data_type: varchar, description: '{{ doc("node") }}'}
+      - name: ts_utc
+        data_type: timestamptz
+        description: '{{ doc("ts_utc") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_hour'), field: ts_utc}
+      - {name: opr_date, data_type: date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, data_type: integer, description: '{{ doc("hour_seq") }}'}
+      - {name: he_pt, data_type: integer, description: '{{ doc("he_pt") }}'}
+      - name: charge_type
+        data_type: varchar
+        description: "`DA_ENERGY`, `RT_FMM` or `DEGRADATION`: the CAISO charge the line would reconcile to."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [DA_ENERGY, RT_FMM, DEGRADATION]}
+      - name: leg
+        data_type: varchar
+        description: "`award`, `liquidation`, `charge`, `discharge`, `degradation` or `generation`."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [award, liquidation, charge, discharge, degradation, generation]}
+      - {name: energy_mwh, data_type: double, description: '{{ doc("sign_convention") }}'}
+      - {name: price_usd_mwh, data_type: double, description: "The price the line settles at, $/MWh, as published; null until published."}
+      - {name: amount_usd, data_type: double, description: "energy_mwh * price_usd_mwh: cash received by the book (the CAISO statement sign is the opposite); null until priced."}
+      - {name: is_cash, data_type: boolean, description: "False on the degradation line."}
+      - {name: is_settled, data_type: boolean, description: "amount_usd is not null."}
+      - {name: price_status, data_type: varchar, description: '{{ doc("price_status") }}'}
+      - {name: strategy_role, data_type: varchar, description: "The strategy's role from dim_strategy."}
+      - {name: is_book_of_record, data_type: boolean, description: "From dim_strategy."}
+      - {name: is_simulated, data_type: boolean, description: '{{ doc("is_simulated") }}'}
+
   - name: fct_pnl_daily
-    description: Daily PnL by book, strategy, asset and forecast source, rolled up from the ledger.
+    description: >
+      The unified daily PnL table: one row per position-day of every book (the spine
+      `int_pnl__position_days`, so an idle battery day, a bid day on which nothing cleared and
+      an all-curtailed solar day are rows with zero energy, zero dollars and no ledger line),
+      with the ledger rolled up. Dollar columns are null, never a partial sum, while any line
+      of the day is unsettled or any position hour lacks the price its book settles on; the
+      day then moves pending -> provisional -> settled as prices arrive and become final. This
+      is a daily batch: the newest live issue is a pending position-day every morning.
+      {{ doc("pnl__books") }}
     config:
       contract: {enforced: true}
       meta: {grain: "one row per operating date, book, strategy, asset and forecast source"}
     constraints:
       - type: primary_key
         columns: [pnl_daily_id]
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [opr_date, book, strategy_id, asset_id, forecast_source]
     columns:
-      - {name: pnl_daily_id, data_type: varchar, constraints: [{type: not_null}]}
-      - {name: opr_date, data_type: date}
-      - {name: book, data_type: varchar}
-      - {name: strategy_id, data_type: varchar}
-      - {name: asset_id, data_type: varchar}
-      - {name: forecast_source, data_type: varchar}
-      - {name: node, data_type: varchar}
-      - {name: strategy_role, data_type: varchar}
-      - {name: is_book_of_record, data_type: boolean}
-      - {name: n_hours, data_type: integer}
-      - {name: n_lines, data_type: integer}
-      - {name: n_unsettled_lines, data_type: integer}
-      - {name: is_fully_settled, data_type: boolean}
-      - {name: has_provisional_price, data_type: boolean}
+      - {name: pnl_daily_id, data_type: varchar, constraints: [{type: not_null}], description: "Surrogate key of operating date, book, strategy, asset and forecast source."}
+      - {name: opr_date, data_type: date, description: '{{ doc("opr_date") }}'}
+      - {name: book, data_type: varchar, description: '{{ doc("book") }}'}
+      - name: strategy_id
+        data_type: varchar
+        description: '{{ doc("strategy_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: asset_id
+        data_type: varchar
+        description: '{{ doc("asset_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_asset'), field: asset_id}
+      - {name: forecast_source, data_type: varchar, description: '{{ doc("forecast_source") }}'}
+      - {name: node, data_type: varchar, description: '{{ doc("node") }}'}
+      - {name: strategy_role, data_type: varchar, description: "From dim_strategy."}
+      - {name: is_book_of_record, data_type: boolean, description: "From dim_strategy."}
+      - name: n_hours
+        data_type: integer
+        description: >
+          Hours with a position on the day, from the spine: the day's hours (23, 24 or 25)
+          for storage and supply; for the trading book the bid hours, whether or not any bid
+          cleared: every hour of the day for the baselines, and for a band-fade day every
+          hour whose forecast quantiles rise strictly (24 on most days; 17, 22 or 23 on 15 of
+          474 days to date). It is the number a reader divides dollars by.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 1, max_value: 25}
+      - {name: n_lines, data_type: integer, description: "Ledger lines of the day; 0 on a position-day that produced no line."}
+      - {name: n_unsettled_lines, data_type: integer, description: "Lines whose price is not published."}
+      - {name: is_fully_settled, data_type: boolean, description: "Every position hour has its price and every line is settled."}
+      - {name: has_provisional_price, data_type: boolean, description: "A real-time price inside its correction window is involved."}
       - name: settlement_status
         data_type: varchar
         description: '{{ doc("settlement_status") }}'
         data_tests:
           - accepted_values:
               arguments: {values: [pending, provisional, settled]}
-      - {name: energy_sold_mwh, data_type: double}
-      - {name: energy_bought_mwh, data_type: double}
-      - {name: da_energy_usd, data_type: double}
-      - {name: rt_energy_usd, data_type: double}
-      - {name: market_revenue_usd, data_type: double}
-      - {name: degradation_usd, data_type: double}
-      - {name: net_pnl_usd, data_type: double}
-      - {name: is_simulated, data_type: boolean}
+      - {name: energy_sold_mwh, data_type: double, description: "Energy sold to the market over the cash lines, MWh."}
+      - {name: energy_bought_mwh, data_type: double, description: "Energy bought from the market over the cash lines, MWh (positive)."}
+      - {name: da_energy_usd, data_type: double, description: "Sum of the DA_ENERGY lines, $; null unless fully settled."}
+      - {name: rt_energy_usd, data_type: double, description: "Sum of the RT_FMM lines, $; null unless fully settled."}
+      - {name: market_revenue_usd, data_type: double, description: "Sum of the cash lines, $; null unless fully settled."}
+      - {name: degradation_usd, data_type: double, description: "Sum of the non-cash degradation lines, $ (<= 0); null unless fully settled."}
+      - {name: net_pnl_usd, data_type: double, description: "Sum of every line, $: the figure that reconciles to battery_sim for the storage book; null unless fully settled."}
+      - {name: is_simulated, data_type: boolean, description: '{{ doc("is_simulated") }}'}
+
+  - name: fct_virtual_awards_hourly
+    description: >
+      The trading book's hourly fact: every virtual bid with its limit, the day-ahead and
+      real-time prices of the hour, the clearing decision, the signed award and the hour's PnL
+      (`position_mw * (da - rt)`; zero for a bid that did not clear, null while the prices are
+      not all published). Carries what the ledger nets away. {{ doc("pnl__tie_rule") }}
+    config:
+      meta: {grain: "one row per strategy, forecast source, hour and bid side"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [strategy_id, forecast_source, ts_utc, side]
+    columns:
+      - {name: strategy_id, description: '{{ doc("strategy_id") }}'}
+      - {name: forecast_source, description: '{{ doc("forecast_source") }}'}
+      - {name: node, description: '{{ doc("node") }}'}
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests: [not_null]
+      - {name: opr_date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+      - {name: he_pt, description: '{{ doc("he_pt") }}'}
+      - {name: hour_block, description: '{{ doc("hour_block") }}'}
+      - {name: side, description: "`supply` or `demand`."}
+      - {name: bid_mw, description: "Bid size, MW."}
+      - {name: limit_price_usd_mwh, description: "Offer or bid price, $/MWh; null for a price taker."}
+      - {name: info_cutoff_utc, description: "The bid deadline of the delivery date as a UTC instant."}
+      - {name: forecast_issued_at_utc, description: "Issue instant of the live forecast behind the bid; null otherwise."}
+      - {name: info_max_da_ts_utc, description: "The latest day-ahead hour the naive band read; null otherwise."}
+      - {name: da_lmp_usd_mwh, description: "Day-ahead hub price of the hour, $/MWh."}
+      - {name: rt_fmm_lmp_usd_mwh, description: "Simple mean of the four fifteen-minute prices of the hour, $/MWh; null unless all four exist."}
+      - {name: rt_price_status, description: "`final`, `provisional` or `missing`."}
+      - {name: dart_usd_mwh, description: "da_lmp_usd_mwh - rt_fmm_lmp_usd_mwh: what 1 MW of virtual supply earns in the hour."}
+      - {name: cleared_mw, description: "bid_mw when the bid cleared, 0 when not, null while the day-ahead price is unpublished."}
+      - {name: position_mw, description: "Signed award: positive supply, negative demand."}
+      - name: clearing_status
+        description: "`pending`, `cleared` or `not_cleared`."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [pending, cleared, not_cleared]}
+      - {name: pnl_usd, description: "position_mw * dart_usd_mwh; 0 for a bid that did not clear; null while unsettled."}
+      - {name: is_settled, description: "pnl_usd is known: the bid did not clear, or both prices of the hour are published."}
+
+  - name: fct_storage_dispatch_hourly
+    description: >
+      The storage book's hourly fact: the committed charge, discharge and state of charge of
+      every battery schedule, with the decision price it was optimised on and the day-ahead
+      price it settles at (null until published). The state of charge is what the ledger does
+      not carry; a test checks that it closes every day and that daily discharge respects the
+      throughput cap.
+    config:
+      meta: {grain: "one row per asset, strategy, forecast source and hour"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [asset_id, strategy_id, forecast_source, ts_utc]
+    columns:
+      - {name: asset_id, description: '{{ doc("asset_id") }}'}
+      - {name: strategy_id, description: '{{ doc("strategy_id") }}'}
+      - {name: forecast_source, description: '{{ doc("forecast_source") }}'}
+      - {name: node, description: '{{ doc("node") }}'}
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests: [not_null]
+      - {name: opr_date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, description: '{{ doc("hour_seq") }}'}
+      - {name: he_pt, description: '{{ doc("he_pt") }}'}
+      - {name: decision_price_usd_mwh, description: "The price the schedule was optimised on, $/MWh."}
+      - {name: charge_mw, description: "Charging power, MW."}
+      - {name: discharge_mw, description: "Discharging power, MW."}
+      - {name: soc_mwh, description: "Stored energy at the end of the hour, MWh."}
+      - {name: da_lmp_usd_mwh, description: "Day-ahead hub price of the hour, $/MWh; null until published."}
+
+  - name: rpt_trading_strategy_summary
+    description: >
+      The trading book per strategy, forecast source, evaluation window and fee scenario, on
+      the book's day set. {{ doc("pnl__attribution") }} {{ doc("pnl__day_set") }} A row is a
+      headline only when `n_days_provisional = 0`. Simulated paper positions, price-taker,
+      1 MW, hub-settled, before fees and uplift; fee scenarios are assumptions, flagged as such
+      in the `fee_scenarios` seed. {{ doc("pnl__not_modelled") }}
+    config:
+      meta: {grain: "one row per trading strategy, forecast source, evaluation window and fee scenario"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [strategy_id, forecast_source, window_id, fee_scenario_id]
+    columns:
+      - name: strategy_id
+        description: '{{ doc("strategy_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - {name: forecast_source, description: '{{ doc("forecast_source") }}'}
+      - name: window_id
+        description: '{{ doc("window_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('evaluation_windows'), field: window_id}
+      - name: fee_scenario_id
+        description: "A row of the `fee_scenarios` seed: `gross` (no costs) or an assumed haircut."
+        data_tests:
+          - relationships:
+              arguments: {to: ref('fee_scenarios'), field: fee_scenario_id}
+      - name: n_days
+        description: "Days of the book's day set the row is computed on."
+        data_tests: [not_null]
+      - {name: n_days_in_window, description: "Calendar days of the window; a row is featured only when n_days covers at least 98% of them."}
+      - name: n_days_provisional
+        description: "Days of the set whose real-time price is not yet final; a headline requires zero."
+        data_tests: [not_null]
+      - {name: first_settled_date, description: "First day of the set."}
+      - {name: last_settled_date, description: "Last day of the set."}
+      - {name: n_bid_hours, description: "Hours with a bid on the day set."}
+      - {name: n_supply_hours, description: "Hours in which the supply side cleared."}
+      - {name: n_demand_hours, description: "Hours in which the demand side cleared."}
+      - name: gross_pnl_usd
+        description: "sum(a_h * x_h) over the cleared hours, $, before fees."
+        data_tests: [not_null]
+      - {name: premium_flat_usd, description: "sum(a_h) * mean_dart_usd_mwh: the exposure times the unconditional premium."}
+      - {name: hour_shape_usd, description: "premium_usd - premium_flat_usd: what the position's hour-of-day pattern earns by itself."}
+      - {name: premium_usd, description: "sum(a_h * block_mean(B(h))): the exposure by hour block times that block's mean spread."}
+      - name: selection_usd
+        description: "gross_pnl_usd - premium_usd: the headline, what is left after the hour pattern is paid for."
+        data_tests: [not_null]
+      - {name: mean_dart_usd_mwh, description: "Mean day-ahead minus real-time spread over the strategy's bid hours in the set, $/MWh."}
+      - {name: perfect_foresight_usd, description: "sum(|x_h|) * bid_mw over the bid hours: the bound of a 1 MW position with perfect knowledge of the spread."}
+      - {name: capture_vs_perfect, description: "gross_pnl_usd / perfect_foresight_usd."}
+      - {name: pnl_supply_usd, description: "Gross PnL of the hours in which supply cleared, $."}
+      - {name: pnl_demand_usd, description: "Gross PnL of the hours in which demand cleared, $."}
+      - {name: fees_usd, description: "usd_per_cleared_mwh * cleared MWh + usd_per_bid_segment * bids submitted, $ (assumption)."}
+      - {name: net_pnl_usd, description: "gross_pnl_usd - fees_usd, $."}
+      - {name: mean_daily_pnl_usd, description: "Mean of daily gross PnL over the set (a day with bids and no cleared hour counts as zero), $."}
+      - {name: sd_daily_pnl_usd, description: "Sample standard deviation of daily gross PnL, $."}
+      - {name: t_stat_daily_pnl, description: "mean / (sd / sqrt(n_days)); null for a zero-variance series."}
+      - {name: mean_daily_selection_usd, description: "Mean of daily selection (daily gross minus the day's premium), $."}
+      - {name: sd_daily_selection_usd, description: "Sample standard deviation of daily selection, $."}
+      - {name: t_stat_daily_selection, description: "The t-statistic of daily selection: the headline test."}
+      - {name: share_positive_days, description: "Share of days with positive gross PnL."}
+      - {name: worst_day_usd, description: "Lowest daily gross PnL, $."}
+      - {name: pnl_ex_best5_days_usd, description: "Gross PnL without the five best days, $: how much of the total a few days carry."}
+
+  - name: rpt_storage_strategy_summary
+    description: >
+      The storage book per asset, strategy and evaluation window, on the book's day set:
+      net PnL after degradation, per MW-day and per kW-year, and against the perfect-foresight
+      bound and the two naive baselines on the same days. `naive_recent` (yesterday's prices)
+      is the primary baseline: it alone captures most of perfect foresight, so a capture rate
+      without it would mislead. {{ doc("pnl__day_set") }} {{ doc("pnl__annualisation") }}
+      {{ doc("pnl__not_modelled") }}
+    config:
+      meta: {grain: "one row per battery, storage strategy and evaluation window"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [asset_id, strategy_id, window_id]
+    columns:
+      - name: asset_id
+        description: '{{ doc("asset_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_asset'), field: asset_id}
+      - name: strategy_id
+        description: '{{ doc("strategy_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: window_id
+        description: '{{ doc("window_id") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('evaluation_windows'), field: window_id}
+      - {name: forecast_source, description: '{{ doc("forecast_source") }}'}
+      - name: n_days
+        description: "Days of the book's day set with a settled row for the strategy."
+        data_tests: [not_null]
+      - {name: n_days_in_window, description: "Calendar days of the window."}
+      - {name: first_settled_date, description: "First day counted."}
+      - {name: last_settled_date, description: "Last day counted."}
+      - name: net_pnl_usd
+        description: "Sum of daily net PnL (market revenue plus the non-cash degradation line), $."
+        data_tests: [not_null]
+      - {name: usd_per_mw_day, description: "net_pnl_usd / n_days / power_mw."}
+      - {name: usd_per_kw_year, description: "usd_per_mw_day * 365 / 1000, only on a full calendar year with at least 98% of its days settled; null otherwise. 365 even in a leap year (battery_sim.summarize's definition; 0.27% low on a 366-day year)."}
+      - {name: capture_vs_perfect, description: "net_pnl_usd / the perfect-foresight net on the same days."}
+      - {name: value_vs_naive_recent_usd, description: "net_pnl_usd minus the naive_recent net on the same days, $: the forecast's value over yesterday's prices."}
+      - {name: value_vs_naive_weekly_usd, description: "net_pnl_usd minus the naive_weekly net on the same days, $."}
+      - {name: days_beating_naive_recent, description: "Days on which the strategy's net exceeds naive_recent's by more than a micro-dollar (two strategies that commit the same schedule tie)."}
+
+  - name: rpt_pnl_book_monthly
+    description: >
+      The book-of-record strategy of each book by month over fully settled days: the three
+      books side by side, never summed (they are simulations of different sizes).
+      {{ doc("pnl__books") }}
+    config:
+      meta: {grain: "one row per month, book, book-of-record strategy, asset and forecast source"}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [month_start, book, strategy_id, asset_id, forecast_source]
+    columns:
+      - {name: month_start, description: "First Pacific operating date of the month."}
+      - {name: book, description: '{{ doc("book") }}'}
+      - {name: strategy_id, description: '{{ doc("strategy_id") }} Book-of-record strategies only.'}
+      - {name: asset_id, description: '{{ doc("asset_id") }}'}
+      - {name: forecast_source, description: '{{ doc("forecast_source") }}'}
+      - {name: n_days, description: "Fully settled position-days in the month."}
+      - {name: market_revenue_usd, description: "Sum of the cash lines, $."}
+      - {name: degradation_usd, description: "Sum of the non-cash degradation lines, $ (<= 0)."}
+      - {name: net_pnl_usd, description: "Sum of every line, $."}
+
+unit_tests:
+  - name: fct_pnl_daily__rollup_pending_and_idle_days
+    description: >
+      Hand-made ledger lines roll up per position-day, including two storage hours that share
+      he_pt 2 on the 25-hour day 2025-11-02; a day with one unsettled line has null dollars
+      and is pending; a spine day without lines has zero dollars and is settled; a spine day
+      whose position hours are not all priced is pending even without an unsettled line.
+    model: fct_pnl_daily
+    given:
+      - input: ref('int_pnl__position_days')
+        rows:
+          - {opr_date: 2025-11-02, book: storage, strategy_id: perfect_foresight, asset_id: b, forecast_source: none, node: HUB, n_position_hours: 25, has_all_prices: true}
+          - {opr_date: 2025-11-03, book: trading, strategy_id: band_fade_k100, asset_id: virtual_sp15_1mw, forecast_source: replay, node: HUB, n_position_hours: 24, has_all_prices: false}
+          - {opr_date: 2025-11-04, book: storage, strategy_id: perfect_foresight, asset_id: b, forecast_source: none, node: HUB, n_position_hours: 24, has_all_prices: true}
+          - {opr_date: 2025-11-05, book: trading, strategy_id: band_fade_k100, asset_id: virtual_sp15_1mw, forecast_source: replay, node: HUB, n_position_hours: 24, has_all_prices: false}
+      - input: ref('dim_strategy')
+        rows:
+          - {strategy_id: perfect_foresight, role: bound, is_book_of_record: false}
+          - {strategy_id: band_fade_k100, role: strategy, is_book_of_record: true}
+      - input: ref('fct_settlement_hourly')
+        rows:
+          - {opr_date: 2025-11-02, book: storage, strategy_id: perfect_foresight, asset_id: b, forecast_source: none, ts_utc: "2025-11-02 08:00:00+00", charge_type: DA_ENERGY, leg: discharge, energy_mwh: 50.0, price_usd_mwh: 40.0, amount_usd: 2000.0, is_cash: true, is_settled: true, price_status: first_fetch}
+          - {opr_date: 2025-11-02, book: storage, strategy_id: perfect_foresight, asset_id: b, forecast_source: none, ts_utc: "2025-11-02 08:00:00+00", charge_type: DEGRADATION, leg: degradation, energy_mwh: 50.0, price_usd_mwh: -3.0, amount_usd: -150.0, is_cash: false, is_settled: true, price_status: not_applicable}
+          - {opr_date: 2025-11-02, book: storage, strategy_id: perfect_foresight, asset_id: b, forecast_source: none, ts_utc: "2025-11-02 09:00:00+00", charge_type: DA_ENERGY, leg: discharge, energy_mwh: 36.0, price_usd_mwh: 10.0, amount_usd: 360.0, is_cash: true, is_settled: true, price_status: first_fetch}
+          - {opr_date: 2025-11-02, book: storage, strategy_id: perfect_foresight, asset_id: b, forecast_source: none, ts_utc: "2025-11-02 09:00:00+00", charge_type: DEGRADATION, leg: degradation, energy_mwh: 36.0, price_usd_mwh: -3.0, amount_usd: -108.0, is_cash: false, is_settled: true, price_status: not_applicable}
+          - {opr_date: 2025-11-02, book: storage, strategy_id: perfect_foresight, asset_id: b, forecast_source: none, ts_utc: "2025-11-02 15:00:00+00", charge_type: DA_ENERGY, leg: charge, energy_mwh: -100.0, price_usd_mwh: 0.6, amount_usd: -60.0, is_cash: true, is_settled: true, price_status: first_fetch}
+          - {opr_date: 2025-11-03, book: trading, strategy_id: band_fade_k100, asset_id: virtual_sp15_1mw, forecast_source: replay, ts_utc: "2025-11-03 20:00:00+00", charge_type: DA_ENERGY, leg: award, energy_mwh: 1.0, price_usd_mwh: 50.0, amount_usd: 50.0, is_cash: true, is_settled: true, price_status: first_fetch}
+          - {opr_date: 2025-11-03, book: trading, strategy_id: band_fade_k100, asset_id: virtual_sp15_1mw, forecast_source: replay, ts_utc: "2025-11-03 20:00:00+00", charge_type: RT_FMM, leg: liquidation, energy_mwh: -1.0, price_usd_mwh: null, amount_usd: null, is_cash: true, is_settled: false, price_status: missing}
+    expect:
+      rows:
+        - {opr_date: 2025-11-02, book: storage, strategy_id: perfect_foresight, n_hours: 25, n_lines: 5, n_unsettled_lines: 0, is_fully_settled: true, settlement_status: settled, energy_sold_mwh: 86.0, energy_bought_mwh: 100.0, da_energy_usd: 2300.0, rt_energy_usd: 0.0, market_revenue_usd: 2300.0, degradation_usd: -258.0, net_pnl_usd: 2042.0}
+        - {opr_date: 2025-11-03, book: trading, strategy_id: band_fade_k100, n_hours: 24, n_lines: 2, n_unsettled_lines: 1, is_fully_settled: false, settlement_status: pending, energy_sold_mwh: 1.0, energy_bought_mwh: 1.0, da_energy_usd: null, rt_energy_usd: null, market_revenue_usd: null, degradation_usd: null, net_pnl_usd: null}
+        - {opr_date: 2025-11-04, book: storage, strategy_id: perfect_foresight, n_hours: 24, n_lines: 0, n_unsettled_lines: 0, is_fully_settled: true, settlement_status: settled, energy_sold_mwh: 0.0, energy_bought_mwh: 0.0, da_energy_usd: 0.0, rt_energy_usd: 0.0, market_revenue_usd: 0.0, degradation_usd: 0.0, net_pnl_usd: 0.0}
+        - {opr_date: 2025-11-05, book: trading, strategy_id: band_fade_k100, n_hours: 24, n_lines: 0, n_unsettled_lines: 0, is_fully_settled: false, settlement_status: pending, energy_sold_mwh: 0.0, energy_bought_mwh: 0.0, da_energy_usd: null, rt_energy_usd: null, market_revenue_usd: null, degradation_usd: null, net_pnl_usd: null}

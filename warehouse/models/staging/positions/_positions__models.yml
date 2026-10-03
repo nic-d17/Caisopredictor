@@ -1,0 +1,161 @@
+version: 2
+models:
+  - name: stg_positions__virtual_bids
+    description: >
+      The virtual bids of the trading book, one row per strategy, forecast source, hour and
+      side, exactly as Python submitted them before the bid deadline. No price of the delivery
+      day is visible here; clearing happens in `int_trading__cleared_bids`.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [strategy_id, forecast_source, ts_utc, side]
+    columns:
+      - name: strategy_id
+        description: '{{ doc("strategy_id") }} Trading strategies only (book = trading).'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: forecast_source
+        description: '{{ doc("forecast_source") }}'
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [live, replay, none]}
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: target_date
+        description: Pacific delivery date.
+        data_tests: [not_null]
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_hour'), field: ts_utc}
+      - name: side
+        description: "`supply` or `demand`."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [supply, demand]}
+      - name: bid_mw
+        description: Bid size, MW (1.0 everywhere).
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+      - name: limit_price_usd_mwh
+        description: Offer or bid price, $/MWh; null for a price taker.
+      - name: info_cutoff_utc
+        description: The bid deadline of the delivery date (10:00 Pacific on the day before), as a UTC instant.
+        data_tests: [not_null]
+      - name: forecast_issued_at_utc
+        description: Issue instant of the live forecast behind the bid; null for replay rows and baselines.
+      - name: info_max_da_ts_utc
+        description: The latest day-ahead hour the naive band read; null for every other strategy.
+
+  - name: stg_positions__battery_dispatch
+    description: >
+      Hourly charge, discharge and state of charge of every battery schedule the daily LP
+      committed, per asset, strategy and forecast source. Bounds against the asset's rating and
+      capacity are checked by the `pnl__dispatch_within_asset_bounds` test.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [asset_id, strategy_id, forecast_source, ts_utc]
+    columns:
+      - name: asset_id
+        description: '{{ doc("asset_id") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('battery_assets'), field: asset_id}
+      - name: strategy_id
+        description: '{{ doc("strategy_id") }} Storage strategies only (book = storage).'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: forecast_source
+        description: '{{ doc("forecast_source") }}'
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [live, replay, none]}
+      - name: node
+        description: '{{ doc("node") }}'
+      - name: target_date
+        description: Pacific delivery date.
+        data_tests: [not_null]
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_hour'), field: ts_utc}
+      - name: hour_seq
+        description: '{{ doc("hour_seq") }}'
+      - name: decision_price_usd_mwh
+        description: The price the schedule was optimised on, $/MWh.
+        data_tests: [not_null]
+      - name: charge_mw
+        description: Charging power, MW.
+        data_tests: [not_null]
+      - name: discharge_mw
+        description: Discharging power, MW.
+        data_tests: [not_null]
+      - name: soc_mwh
+        description: Stored energy at the end of the hour, MWh.
+        data_tests: [not_null]
+
+  - name: stg_positions__battery_dispatch_control
+    description: >
+      Per-day control totals of every battery schedule, idle days included: hours, energy,
+      the settlement at actual day-ahead prices through `battery_sim.settle`, and the six asset
+      parameters the LP ran with (the `pnl__control_parameters_match_seed` test keeps them equal
+      to the `battery_assets` seed).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [asset_id, strategy_id, forecast_source, target_date]
+    columns:
+      - name: asset_id
+        description: '{{ doc("asset_id") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('battery_assets'), field: asset_id}
+      - name: strategy_id
+        description: '{{ doc("strategy_id") }}'
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_strategy'), field: strategy_id}
+      - name: forecast_source
+        description: '{{ doc("forecast_source") }}'
+        data_tests: [not_null]
+      - name: target_date
+        description: Pacific delivery date.
+        data_tests: [not_null]
+      - name: n_hours
+        description: Hours of the day (23, 24 or 25).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [23, 24, 25], quote: false}
+      - name: charge_mwh
+        description: Energy charged over the day, MWh.
+        data_tests: [not_null]
+      - name: discharge_mwh
+        description: Energy discharged over the day, MWh.
+        data_tests: [not_null]
+      - name: settle_usd
+        description: "`battery_sim.settle` at the actual day-ahead prices, $; null while the day's prices are not all published."
+      - {name: power_mw, description: "Power rating the LP ran with, MW."}
+      - {name: energy_mwh, description: "Stored-energy capacity, MWh."}
+      - {name: rte, description: "Round-trip efficiency."}
+      - {name: cycles_per_day, description: "Daily throughput cap in cycles."}
+      - {name: degradation_usd_mwh, description: "Non-cash cost per discharged MWh, $/MWh."}
+      - {name: soc0_frac, description: "Start-and-end state of charge as a fraction of energy_mwh."}
