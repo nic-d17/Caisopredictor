@@ -1,6 +1,11 @@
 metric_id,display_order
-prices.cy2024.tb4_spread,180
-prices.cy2025.tb4_spread,190
+storage.bess_sp15_100mw_4h.model_p50.oos_all.capture_vs_perfect,100
+storage.bess_sp15_100mw_4h.model_p50.live_2026q3.capture_vs_perfect,110
+storage.bess_sp15_100mw_4h.perfect_foresight.cy2025.usd_per_kw_year,120
+trading.band_fade_k100.replay.oos_all.gross.selection,150
+trading.band_fade_k100.replay.oos_all.gross.t_stat_selection,155
+trading.band_fade_k100.live.live_2026q3.gross.selection,160
+trading.band_fade_k100.live.live_2026q3.gross.t_stat_selection,165
 supply.solar_mojave_100mw.curtail_negative.2025.capacity_factor,200
 supply.solar_mojave_100mw.curtail_negative.2025.value_factor,210
 supply.solar_mojave_100mw.curtail_negative.2025.realized_price,220
@@ -8,4 +13,3 @@ supply.solar_mojave_100mw.curtail_negative.2025.revenue_per_mw_year,230
 forecast.live.k1.live_2026q3.mae,300
 forecast.live.k1.live_2026q3.coverage,310
 forecast.replay.k1.oos_pristine.mae,320
-forecast.replay.k1.oos_pristine.mae_vs_naive_weekly,330
