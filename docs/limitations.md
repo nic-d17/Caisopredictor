@@ -39,9 +39,11 @@ with the row in `rpt_published_metrics`.
 
 ## Samples and windows
 
-- The samples are small: the out-of-sample replay days, of which the first window selected the
-  model, and the live days, which have long gaps. A forecast-driven window is never annualised and
-  a trading result is read with its daily t-statistic, never as a gross figure against zero.
+- The samples are small: the out-of-sample replay days of `oos_all`, of which `oos_selection`,
+  the first window, selected the model, and the live days of `live_2026q3`, which have long gaps
+  (the day counts are in the README results block and on `results.md`). A forecast-driven
+  window is never annualised and a trading result is read with its daily t-statistic, never as a
+  gross figure against zero.
 - A market redesign (the extended day-ahead market and the day-ahead market enhancements, from
   2026-05-01) and a change of the load and renewable forecast vintage (2026-07-06, from a bulk
   archive fetch to daily fetches two days ahead) sit inside the evaluation windows.

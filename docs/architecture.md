@@ -1,11 +1,11 @@
 # Architecture
 
-The repository holds a day-ahead price forecaster that issues in production every morning, and
-the data platform around it: a DuckDB warehouse built by dbt from committed files, fact builders
-in Python, simulated books settled in SQL, and the reports whose numbers the README quotes.
-This page is the system and the data model; `warehouse/README.md` is the operating manual of the
-dbt project, [`pnl.md`](pnl.md) the books, [`simulator.md`](simulator.md) the plants,
-[`operations.md`](operations.md) the recurring procedures.
+The repository holds a day-ahead price forecaster that issues in production before the 10:00 PT
+bid deadline, and the data platform around it: a DuckDB warehouse built by dbt from committed
+files, fact builders in Python, simulated books settled in SQL, and the reports whose numbers the
+README quotes. This page is the system and the data model; `warehouse/README.md` is the operating
+manual of the dbt project, [`pnl.md`](pnl.md) the books, [`simulator.md`](simulator.md) the
+plants, [`operations.md`](operations.md) the recurring procedures.
 
 ## The system
 
@@ -84,8 +84,9 @@ the DuckDB file. Every Parquet file under `lake/derived/` goes through
 drift from the staging model that reads its file.
 
 Not modelled, on purpose: the committed `forecasts/replay_*.csv` (written before the
-walk-forward layer existed; the build runs its own replay), `weather_history.csv` (ERA5
-reanalysis, hindsight the production model never sees), `weather_histfcst.csv`, the live weather
+walk-forward layer existed; the build runs its own replay), `weather_history.csv` (the
+forecaster's hindsight weather: the Open-Meteo archive's best-match model, labelled ERA5 in the
+forecaster; the production model never sees it), `weather_histfcst.csv`, the live weather
 snapshots under `data/wx_snapshots/`, the `.pre-mcc.bak` copy of the price cache, and the PNGs.
 
 ### Layers
@@ -569,9 +570,11 @@ workflow `rehearse-issue` runs the real thing on a pull request in the afternoon
 
 ### The clean-export acceptance
 
-`scripts/acceptance.sh` is the check CI and a release both run: `git archive` of `HEAD` into a
-temp directory, `git init`, then the lint, the whole default test tree, `make warehouse`,
-`make dbt-parse`, `make test-warehouse` (both builds), a second `make warehouse` (the warehouse
-is rebuilt from files, so it must also pass), the `simulate` command, `make report-check
-catalog-check`, and finally the assertion that the tree is clean and `git add --dry-run
-forecasts data models daily_loop.sh` prints nothing. It ends with `ACCEPTANCE OK`.
+`scripts/acceptance.sh` is the release check, run by hand before a merge; it repeats on a
+`git archive` export of `HEAD` what the `platform` CI job runs on a fresh checkout, plus the
+whole default test tree: `git init` in a temp directory, then the lint, `make test-all`,
+`make warehouse`, `make dbt-parse`, `make test-warehouse` (both builds), a second
+`make warehouse` (the warehouse is rebuilt from files, so it must also pass), the `simulate`
+command, `make report-check catalog-check`, and finally the assertion that the tree is clean
+and `git add --dry-run forecasts data models daily_loop.sh` prints nothing. It ends with
+`ACCEPTANCE OK`.
