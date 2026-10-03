@@ -1,0 +1,82 @@
+# Rehearse a forecast issue with two versions of the forecaster: the base (main by default)
+# and the candidate (the pull request's merge ref, or a chosen ref), each run once for real
+# against OASIS and Open-Meteo, on copies of the same caches, and then compared by
+# scripts/rehearse_issue.py: identical CAISO caches, the same bundle and no warning, and the
+# candidate reproducing the base's forecast byte for byte through the frozen-clock driver.
+#
+# Read-only: it writes under the runner's temp directory and uploads that as an artifact;
+# it has no write permission on the repository and never touches the daily-loop runners.
+# Meant for the afternoon, after the day-ahead results are published, so both runs see the
+# same data and `evaluate` can score today. Started by the label `rehearse-issue` on a pull
+# request, or by hand with the two refs.
+name: rehearse-issue
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: ref of the base forecaster
+        default: main
+        required: true
+      candidate_ref:
+        description: ref of the candidate forecaster
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rehearse-issue
+  cancel-in-progress: false
+
+env:
+  TZ: America/Los_Angeles
+  PYTHONDONTWRITEBYTECODE: "1"
+  OMP_NUM_THREADS: "1"
+
+jobs:
+  rehearse:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'rehearse-issue'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out the base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base_ref || 'main' }}
+          path: base
+      - name: Check out the candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_ref || github.ref }}
+          path: candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: candidate/requirements.txt
+      # What production installs, and nothing else: the rehearsal script and the frozen driver
+      # import only the standard library.
+      - run: pip install -r base/requirements.txt
+      - run: pip install -r candidate/requirements.txt
+      - name: Two real issues, then the three checks
+        run: |
+          python candidate/scripts/rehearse_issue.py \
+            --base "$GITHUB_WORKSPACE/base" --candidate "$GITHUB_WORKSPACE/candidate" \
+            --work "$RUNNER_TEMP/rehearsal"
+      - name: Both checkouts are untouched
+        if: always()
+        run: |
+          test -z "$(git -C base status --porcelain)"
+          test -z "$(git -C candidate status --porcelain)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rehearsal
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/rehearsal
+            !${{ runner.temp }}/rehearsal/*/models
+            !${{ runner.temp }}/rehearsal/*/data/weather_prevrun.csv
