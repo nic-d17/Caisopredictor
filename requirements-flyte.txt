@@ -1,0 +1,4 @@
+# Local Flyte demonstration. flytekit 1.x needs Python < 3.13, so it has its own environment.
+-r requirements-platform.txt
+flytekit==1.16.28 ; python_version < "3.13"
+pytest==9.1.1

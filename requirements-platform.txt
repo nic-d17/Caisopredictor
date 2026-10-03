@@ -1,0 +1,8 @@
+# Analytics platform (warehouse, ingest, flows). Never installed by the production runners:
+# the forecast issue path needs requirements.txt only.
+-r requirements.txt
+duckdb==1.5.6
+dbt-core==1.12.5
+dbt-duckdb==1.11.0
+pyarrow==25.0.1
+prefect==3.8.7

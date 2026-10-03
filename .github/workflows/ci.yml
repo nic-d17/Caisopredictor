@@ -1,0 +1,154 @@
+name: ci
+
+# Pull requests, manual runs, and code pushes to main. The forecast loop commits data to main
+# every day: those commits touch only the ignored paths below and never start CI.
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "data/**"
+      - "forecasts/**"
+      - "models/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  OMP_NUM_THREADS: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.16.10
+      - run: make lint PY=python
+
+  estimator:
+    name: estimator (issue-path environment)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the anchor tests replay the data of an older commit from history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            constraints.txt
+      # What the issue path installs (pinned), plus the test runner and prefect, which the managed
+      # runner's image provides. No duckdb, dbt or pyarrow: the issue path must not need them.
+      - run: pip install -r requirements.txt -c constraints.txt pytest==9.1.1 prefect==3.8.7
+      - run: make test-estimator PY=python
+
+  refactor-proof:
+    name: refactor proof (issue-path environment)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            constraints.txt
+      - run: pip install -r requirements.txt -c constraints.txt pytest==9.1.1 prefect==3.8.7
+      - run: make verify-split PY=python
+
+  platform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The 3.13 leg repeats the heaviest job; on pull requests it adds nothing a merge to main
+    # does not re-run, so it runs on pushes to main and manual runs only. Actions minutes are one
+    # allowance shared with the daily backup-and-alarm workflow. (The matrix context is not
+    # available in a job-level `if`; the matrix itself is chosen by event instead.)
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || '["3.12", "3.13"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-platform.txt
+            requirements-dev.txt
+            constraints.txt
+      - run: pip install -r requirements-dev.txt -c constraints.txt
+      - name: Cache dbt packages
+        uses: actions/cache@v4
+        with:
+          path: warehouse/dbt_packages
+          key: dbt-packages-${{ hashFiles('warehouse/package-lock.yml') }}
+      - run: make test PY=python
+      - run: make warehouse PY=python
+      - run: make dbt-parse PY=python
+      - name: Warehouse tests (Python-versus-SQL parity and the morning-state build)
+        run: make test-warehouse PY=python
+      - name: Second build (the warehouse is rebuilt from files, so this must also pass)
+        run: make warehouse PY=python
+      - run: make simulate ARGS="--type solar --mw 100 --site mojave" PY=python
+      - run: make report-check catalog-check PY=python
+      - run: make docs PY=python
+      - name: The build leaves a clean tree and nothing the production loop would stage
+        run: |
+          test -z "$(git status --porcelain)"
+          test -z "$(git add --dry-run forecasts data models daily_loop.sh)"
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.python-version == '3.12'
+        with:
+          name: warehouse
+          retention-days: 14
+          path: |
+            warehouse/target/static_index.html
+            warehouse/target/manifest.json
+            lake/derived/_manifest.json
+            lake/derived/run_results_build.json
+            docs/results.json
+
+  flyte:
+    name: flyte (local execution, Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-platform.txt
+            requirements-flyte.txt
+            constraints.txt
+      - run: pip install -r requirements-flyte.txt -c constraints.txt
+      - name: Flyte tests and serialisation smoke test
+        env:
+          HOME: ${{ runner.temp }}/home   # flytekit creates ~/.flyte
+        run: |
+          mkdir -p "$HOME"
+          make test-flyte PY=python
+          pyflyte run caiso_platform/orchestration/flyte_workflows.py check_fmm --raw lake/raw/fmm_lmp
+          pyflyte --pkgs caiso_platform.orchestration.flyte_workflows package \
+            --image caiso:dev -f -o "${{ runner.temp }}/caiso-flyte.tgz"

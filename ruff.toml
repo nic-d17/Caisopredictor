@@ -1,0 +1,13 @@
+# Lint and format settings for the code around the forecaster. The legacy scripts and the
+# forecaster package are excluded here and linted for real errors only (see `make lint`):
+# reformatting them would bury a behaviour-preserving move in noise.
+target-version = "py312"
+line-length = 100
+extend-exclude = [
+    "caiso_dam_estimator.py", "battery_sim.py", "daily_loop.py", "flows.py", "exp_bundle_value.py",
+    "caiso_dam", "dashboard", "tests/refactor_proof/reference", "warehouse", "lake", "data",
+    "forecasts", "models",
+]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "BLE", "RUF"]
