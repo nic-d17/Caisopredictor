@@ -1,0 +1,17 @@
+source_model,measure,metric_key,section,label,unit,baseline_kind,baseline_ref,baseline_label,caveat
+rpt_forecast_skill,n_days,days,forecast,Scored days,days,none,,,Days inside the window whose every hour is out of sample and priced.
+rpt_forecast_skill,mae_usd_mwh,mae,forecast,MAE of the P50,usd_per_mwh,measure,mae_naive_recent_usd_mwh,yesterday's price (naive recent),Hour-weighted over the scored days; live rows are the production record and replay rows a reconstruction from archived inputs.
+rpt_forecast_skill,mae_usd_mwh,mae_vs_naive_weekly,forecast,MAE of the P50,usd_per_mwh,measure,mae_naive_weekly_usd_mwh,last week's price (naive weekly),Hour-weighted over the scored days; the weekly baseline is the same Pacific hour seven days earlier.
+rpt_forecast_skill,bias_usd_mwh,bias,forecast,Bias of the P50,usd_per_mwh,none,,,Hour-weighted mean of P50 minus actual; negative means the forecast ran low.
+rpt_forecast_skill,coverage_p10_p90,coverage,forecast,P10-P90 band coverage,ratio,none,,,Share of priced hours whose actual lies inside the band; the nominal target is 0.80.
+rpt_forecast_skill,median_daily_mae_usd_mwh,median_daily_mae,forecast,Median daily MAE,usd_per_mwh,none,,,Median of the daily MAE; less sensitive to spike days than the hour-weighted MAE.
+rpt_supply_resource_yearly,capacity_factor,capacity_factor,supply,Capacity factor,ratio,none,,,On potential output over the priced hours of the year; the same for both strategies.
+rpt_supply_resource_yearly,value_factor,value_factor,supply,Shape value factor,ratio,none,,,Capture price of the shape over the flat price; hub-priced day-ahead energy.
+rpt_supply_resource_yearly,realized_price_usd_per_potential_mwh,realized_price,supply,Realized price per potential MWh,usd_per_mwh,measure,flat_price_usd_mwh,flat day-ahead price,Revenue per MWh the plant could have produced; curtailed hours earn nothing.
+rpt_supply_resource_yearly,revenue_per_mw_year,revenue_per_mw_year,supply,Revenue per MW-year,usd_per_mw_year,none,,,Day-ahead energy at the SP15 hub; no capacity or ancillary-service revenue.
+rpt_supply_resource_yearly,share_energy_in_negative_price_hours,share_negative_price_hours,supply,Share of energy in negative-price hours,ratio,none,,,Share of potential energy falling in hours priced below zero.
+rpt_supply_shape_validation,corr_with_fleet_forecast,corr_hourly,supply,Hourly correlation with the fleet forecast,ratio,none,,,Shape and timing against CAISO's SP15 day-ahead fleet forecast; not a check of energy.
+rpt_supply_shape_validation,corr_daylight_hours,corr_active_hours,supply,Correlation over active hours,ratio,none,,,Hours in which the fleet forecast exceeds 1% of its yearly maximum.
+rpt_supply_shape_validation,corr_daily_energy,corr_daily_energy,supply,Correlation of daily energy,ratio,none,,,Daily energy sums by operating date.
+rpt_supply_shape_validation,resource_value_factor,value_factor_vs_fleet,supply,Value factor next to the fleet's,ratio,measure,fleet_value_factor,fleet forecast's value factor,The fleet forecast's own value factor over the same priced hours.
+fct_dam_prices_daily,tb4_spread_usd_mwh,tb4_spread,prices,Mean daily TB4 spread,usd_per_mwh,none,,,Mean over complete days of the four highest minus the four lowest hourly prices; a four-hour battery's gross opportunity before losses.

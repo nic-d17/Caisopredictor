@@ -1,0 +1,65 @@
+version: 2
+seeds:
+  - name: metric_catalog
+    description: >
+      The published measures: one row per measure of a report model, with the metric key that
+      ends its id, the section and label it is rendered under, its unit, its baseline rule and
+      the caveat that travels with it. The only place a label, unit or caveat is typed; a
+      measure without a row here is not a metric. `rpt_published_metrics` joins it on
+      `(source_model, measure)`, and a measure listed twice with two baselines becomes two rows.
+    config:
+      column_types: {source_model: varchar, measure: varchar, metric_key: varchar, section: varchar, label: varchar, unit: varchar, baseline_kind: varchar, baseline_ref: varchar, baseline_label: varchar, caveat: varchar}
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [source_model, measure, metric_key]
+      - dbt_utils.expression_is_true:
+          name: metric_catalog_baseline_rule_is_complete
+          arguments:
+            expression: "(baseline_kind = 'none') = (baseline_ref is null) and (baseline_kind = 'none') = (baseline_label is null)"
+    columns:
+      - name: source_model
+        description: The report model the measure is a column of; a singular test requires it to be a model of the project.
+        data_tests: [not_null]
+      - name: measure
+        description: The column of `source_model` that holds the value.
+        data_tests: [not_null]
+      - name: metric_key
+        description: Last segment of the metric id.
+        data_tests: [not_null]
+      - name: section
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [forecast, supply, prices, storage, trading]}
+      - name: label
+        data_tests: [not_null]
+      - name: unit
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [usd_per_mwh, usd, usd_per_mw_day, usd_per_kw_year, usd_per_mw_year, ratio, days, hours, tstat, count, seconds]}
+      - name: baseline_kind
+        description: "`none`, `measure` (another column of the same source row, named in `baseline_ref`) or `strategy` (the same measure of the strategy named in `baseline_ref` on the same window)."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [none, measure, strategy]}
+      - name: caveat
+        description: One sentence rendered next to the number.
+        data_tests: [not_null]
+  - name: headline_metrics
+    description: >
+      The metric ids rendered in the README results block, in `display_order`. Storage and
+      trading rows come first, then prices, supply from 200 and forecast skill from 300.
+    config:
+      column_types: {metric_id: varchar, display_order: integer}
+    columns:
+      - name: metric_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments: {to: ref('rpt_published_metrics'), field: metric_id}
+      - name: display_order
+        data_tests: [unique, not_null]
