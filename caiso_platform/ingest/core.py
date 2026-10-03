@@ -386,8 +386,15 @@ class _Run:
         return _read_table(self.spec, self.staged)
 
 
-def _halve(size: int) -> int:
-    return max(1, size // 2)
+def _halve(size: int, a: date, b: date) -> int:
+    """The next chunk size after [a, b) failed or came back short: half the current size
+    (25, 12, 6, 3, 1), and never more than half of the failed chunk, so the retry always splits
+    it instead of repeating the same request."""
+    return max(1, min(size // 2, (b - a).days // 2))
+
+
+def _log(message: str) -> None:
+    print(f"[ingest] {message}", flush=True)
 
 
 def _window_ingest(
@@ -427,8 +434,10 @@ def _window_ingest(
             expected = run.expected_in_complete_days(a, b, rows)
             short = observed < expected
         except Exception as exc:  # noqa: BLE001 - every failure of a chunk is handled the same way
-            if size > 1:
-                size = _halve(size)
+            _log(f"{spec.name} {label}: {exc}")
+            if (b - a).days > 1:
+                size = _halve(size, a, b)
+                _log(f"{spec.name}: chunk size now {size} d, retrying {a}..{b}")
                 pending.appendleft((a, b))
                 continue
             if _is_no_data(exc) and spec.partition == "year":
@@ -444,8 +453,13 @@ def _window_ingest(
             ok = False
             break
 
-        if short and size > 1:
-            size = _halve(size)
+        _log(
+            f"{spec.name} {label} ({size} d): {len(rows)} rows, {len(quarantined)} quarantined, "
+            f"{observed} of {expected} expected on complete days"
+        )
+        if short and (b - a).days > 1:
+            size = _halve(size, a, b)
+            _log(f"{spec.name}: short chunk, size now {size} d, retrying {a}..{b}")
             pending.appendleft((a, b))
             continue
         if short and attempts[(a, b)] < 2:
@@ -468,6 +482,8 @@ def _window_ingest(
                     _record_known_gap(run.staged, run.ctx.node, day, n, run.now)
                     known.add(day)
                     run.problems.append(f"warn: short day {day} n={n}")
+        elif short:
+            run.problems.append(f"warn: short {label}: {observed} of {expected} expected rows")
         try:
             stats = run.upsert(rows, mode)
             problems = run.audit()
