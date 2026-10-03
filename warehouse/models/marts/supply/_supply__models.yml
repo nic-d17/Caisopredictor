@@ -1,0 +1,158 @@
+version: 2
+models:
+  - name: dim_resource
+    description: >
+      Every simulated resource, portfolio and ad hoc: technology, site and rating, the Open-Meteo
+      endpoint, model and grid cell behind its weather, the full parameter set as JSON, the
+      simulated period and the simulator version.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per simulated resource"}
+    constraints:
+      - type: primary_key
+        columns: [resource_id]
+    columns:
+      - {name: resource_id, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("supply__resource_id") }}'}
+      - {name: origin, data_type: varchar, description: "`portfolio` (seed row, settled into the supply book) or `adhoc` (a `simulate` run, never in the books)."}
+      - {name: technology, data_type: varchar, description: "`solar` or `wind`."}
+      - {name: site, data_type: varchar, description: "Weather site (a `weather_sites` seed row for portfolio resources)."}
+      - {name: node, data_type: varchar, description: '{{ doc("node") }}'}
+      - {name: latitude, data_type: double, description: "Requested latitude of the plant."}
+      - {name: longitude, data_type: double}
+      - {name: grid_latitude, data_type: double, description: "Centre of the weather grid cell the API snapped to."}
+      - {name: grid_longitude, data_type: double}
+      - {name: grid_elevation_m, data_type: double, description: "Elevation of the grid cell, m (air density for wind)."}
+      - {name: ac_mw, data_type: double, description: "AC rating, MW."}
+      - {name: params_json, data_type: varchar, description: "The resource specification as JSON: mount, tilt, azimuth, DC/AC ratio, losses, hub height, rated speed and the rest."}
+      - {name: weather_endpoint, data_type: varchar}
+      - {name: weather_model, data_type: varchar, description: "ecmwf_ifs (solar, archive API) or gfs_hrrr (wind, historical-forecast API)."}
+      - {name: period_start_utc, data_type: timestamptz, description: "First simulated hour."}
+      - {name: period_end_utc, data_type: timestamptz, description: "Last simulated hour."}
+      - {name: sim_version, data_type: varchar}
+
+  - name: fct_resource_generation_hourly
+    description: >
+      Potential versus delivered generation per resource, supply strategy and priced hour, with
+      the day-ahead price and the hour's revenue: the per-book hourly fact that the ledger nets
+      away. Hours without a day-ahead price are absent (not settled).
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per resource, supply strategy and UTC hour with a day-ahead price"}
+    constraints:
+      - type: primary_key
+        columns: [resource_id, strategy_id, ts_utc]
+    columns:
+      - {name: resource_id, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("supply__resource_id") }}'}
+      - {name: strategy_id, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("strategy_id") }}'}
+      - name: ts_utc
+        data_type: timestamptz
+        constraints: [{type: not_null}]
+        description: '{{ doc("ts_utc") }} {{ doc("supply__hour_label") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_hour'), field: ts_utc}
+      - {name: node, data_type: varchar, description: '{{ doc("node") }}'}
+      - {name: opr_date, data_type: date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, data_type: integer, description: '{{ doc("hour_seq") }}'}
+      - {name: he_pt, data_type: integer, description: '{{ doc("he_pt") }}'}
+      - {name: year, data_type: integer, description: "Pacific calendar year of the operating date."}
+      - {name: potential_mw, data_type: double, description: "What the plant could have delivered in the hour (MW; hourly, so also MWh)."}
+      - {name: delivered_mw, data_type: double, description: "Delivered under the strategy's offer floor."}
+      - {name: curtailed_mw, data_type: double, description: "potential_mw - delivered_mw."}
+      - {name: da_lmp_usd_mwh, data_type: double, description: "Day-ahead hub price, $/MWh."}
+      - {name: revenue_usd, data_type: double, description: "delivered_mw * da_lmp_usd_mwh."}
+
+  - name: rpt_supply_resource_yearly
+    description: >
+      Capacity factor, value factor and revenue per resource, supply strategy and Pacific
+      calendar year, over the hours that have a day-ahead price. `value_factor` is the shape's
+      capture price over the flat price and is the same for both strategies;
+      `value_factor_realized` (revenue per potential MWh over the flat price) is the honest
+      per-strategy figure; `capture_price_delivered_usd_mwh` is revenue per delivered MWh,
+      published as such (dividing curtail-and-deliver revenue by delivered MWh while the negative
+      hours stay in the flat price would flatter the strategy). Partial years are flagged by
+      `is_full_year` and never featured. Priced at the SP15 hub, day-ahead energy only, simulated
+      generation: see the `supply__limits` docs block.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per resource, supply strategy and Pacific calendar year"}
+    constraints:
+      - type: primary_key
+        columns: [resource_id, strategy_id, year]
+    columns:
+      - {name: resource_id, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("supply__resource_id") }}'}
+      - {name: strategy_id, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("strategy_id") }}'}
+      - {name: year, data_type: integer, constraints: [{type: not_null}], description: "Pacific calendar year."}
+      - {name: technology, data_type: varchar}
+      - {name: origin, data_type: varchar, description: "`portfolio` or `adhoc`."}
+      - {name: ac_mw, data_type: double, description: "AC rating, MW."}
+      - {name: n_hours, data_type: integer, description: "Priced, simulated hours of the year."}
+      - {name: hours_in_year, data_type: integer, description: "Hours of the Pacific calendar year (8760 or 8784)."}
+      - {name: coverage, data_type: double, description: "n_hours / hours_in_year."}
+      - {name: is_full_year, data_type: boolean, description: "coverage >= 0.98: one missing weather hour must not demote a year. Bound tests apply to full years only."}
+      - {name: potential_mwh, data_type: double, description: "sum(potential_mw)."}
+      - {name: delivered_mwh, data_type: double, description: "sum(delivered_mw)."}
+      - {name: curtailed_share, data_type: double, description: "1 - delivered_mwh / potential_mwh."}
+      - {name: capacity_factor, data_type: double, description: "potential_mwh / (ac_mw * n_hours): on potential output, so identical for both strategies."}
+      - {name: flat_price_usd_mwh, data_type: double, description: "Time-weighted mean day-ahead price over the same hours, $/MWh."}
+      - {name: capture_price_usd_mwh, data_type: double, description: "Generation-weighted price of the shape: sum(potential_mw * price) / potential_mwh, $/MWh."}
+      - {name: value_factor, data_type: double, description: '{{ doc("supply__value_factor") }}'}
+      - {name: realized_price_usd_per_potential_mwh, data_type: double, description: "revenue_usd / potential_mwh: what the strategy earned per MWh the plant could have produced."}
+      - {name: value_factor_realized, data_type: double, description: "realized_price_usd_per_potential_mwh / flat_price_usd_mwh: the per-strategy value factor."}
+      - {name: capture_price_delivered_usd_mwh, data_type: double, description: "revenue_usd / delivered_mwh: the per-delivered-MWh price; curtailment removes the cheapest hours from its denominator, so it is not a value-factor numerator."}
+      - {name: revenue_usd, data_type: double, description: "sum(delivered_mw * price)."}
+      - {name: revenue_per_mw_year, data_type: double, description: "revenue_usd / ac_mw / n_hours * 8760, $/MW-year, annualised over the priced hours."}
+      - {name: share_energy_in_negative_price_hours, data_type: double, description: "Share of potential energy falling in hours with a negative day-ahead price."}
+
+  - name: rpt_supply_shape_validation
+    description: >
+      Shape and timing of every simulated resource (portfolio and ad hoc) against CAISO's SP15
+      day-ahead solar or wind fleet forecast, per full Pacific calendar year: hourly correlation
+      over all hours, over the hours in which the fleet forecast exceeds 1% of its yearly
+      maximum, and over daily energy, plus the simulated value factor next to the fleet shape's.
+      It validates shape and timing, not absolute energy: the fleet series is itself a day-ahead
+      forecast of a growing fleet of mixed plants, so a correlation below 1 is expected even for
+      a perfect model. 2026 is excluded for wind, where the fleet forecast level jumps for an
+      unverified reason.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per simulated resource and full Pacific calendar year"}
+    constraints:
+      - type: primary_key
+        columns: [resource_id, year]
+    columns:
+      - {name: resource_id, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("supply__resource_id") }}'}
+      - {name: year, data_type: integer, constraints: [{type: not_null}]}
+      - {name: technology, data_type: varchar}
+      - {name: n_hours, data_type: integer, description: "Hours with simulated output and a fleet forecast."}
+      - {name: corr_with_fleet_forecast, data_type: double, description: "Hourly Pearson correlation of potential_mw with the fleet forecast over all hours (about 0.98 for solar with the hour label right, 0.91 with it wrong; about 0.83 for wind)."}
+      - {name: corr_daylight_hours, data_type: double, description: "The same over hours in which the fleet forecast exceeds 1% of its yearly maximum."}
+      - {name: corr_daily_energy, data_type: double, description: "Correlation of daily energy sums (by operating date)."}
+      - {name: resource_value_factor, data_type: double, description: '{{ doc("supply__value_factor") }}'}
+      - {name: fleet_value_factor, data_type: double, description: "The fleet forecast's own value factor over the same hours: sum(fc * price) / sum(fc) / avg(price)."}
+
+unit_tests:
+  - name: rpt_supply_resource_yearly__flat_block
+    description: >
+      A constant 1 MW block delivered in every hour has value_factor 1, value_factor_realized 1,
+      capture price equal to the flat price and capacity factor 1.
+    model: rpt_supply_resource_yearly
+    given:
+      - input: ref('fct_resource_generation_hourly')
+        rows:
+          - {resource_id: flat, strategy_id: must_run, year: 2025, potential_mw: 1.0, delivered_mw: 1.0, da_lmp_usd_mwh: 10.0, revenue_usd: 10.0}
+          - {resource_id: flat, strategy_id: must_run, year: 2025, potential_mw: 1.0, delivered_mw: 1.0, da_lmp_usd_mwh: 20.0, revenue_usd: 20.0}
+          - {resource_id: flat, strategy_id: must_run, year: 2025, potential_mw: 1.0, delivered_mw: 1.0, da_lmp_usd_mwh: 30.0, revenue_usd: 30.0}
+          - {resource_id: flat, strategy_id: must_run, year: 2025, potential_mw: 1.0, delivered_mw: 1.0, da_lmp_usd_mwh: -4.0, revenue_usd: -4.0}
+      - input: ref('dim_resource')
+        rows:
+          - {resource_id: flat, technology: solar, origin: adhoc, ac_mw: 1.0}
+      - input: ref('dim_hour')
+        rows:
+          - {ts_utc: "2025-06-20 19:00:00+00", year: 2025}
+          - {ts_utc: "2025-06-20 20:00:00+00", year: 2025}
+          - {ts_utc: "2025-06-20 21:00:00+00", year: 2025}
+          - {ts_utc: "2025-06-20 22:00:00+00", year: 2025}
+    expect:
+      rows:
+        - {resource_id: flat, strategy_id: must_run, year: 2025, n_hours: 4, hours_in_year: 4, coverage: 1.0, is_full_year: true, potential_mwh: 4.0, delivered_mwh: 4.0, curtailed_share: 0.0, capacity_factor: 1.0, flat_price_usd_mwh: 14.0, capture_price_usd_mwh: 14.0, value_factor: 1.0, value_factor_realized: 1.0, capture_price_delivered_usd_mwh: 14.0, revenue_usd: 56.0, share_energy_in_negative_price_hours: 0.25}
