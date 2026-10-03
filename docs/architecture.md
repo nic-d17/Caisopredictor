@@ -294,12 +294,12 @@ ARGS="..."` and `make backfill ARGS="..."` (the Makefile gives every run a priva
 
 | flow | parameters | what it does |
 |---|---|---|
-| `platform-refresh` (timeout 3,600 s) | `end`, `lookback_days`, `sources` (default: the four platform sources; an unknown or external name raises before any task), `ingest`, `build`, `docs`, `soft_ingest` | one `ingest_source` per platform source, `mode="refetch"` from `refetch_start` for the window sources and a whole-table replace for the snapshot; `check_source` for all thirteen; `build_facts`, `dbt_build`, `dbt_source_freshness`, `publish_summary` |
-| `platform-backfill` (timeout 21,600 s) | `start`, `end`, `sources` (window sources only), `mode`, `build` | one `ingest_source` per `chunk_windows` window of `[start, end)`, visible progress and the natural retry unit; a window that fails stops its source and the next source still runs; with `build`, the build tasks and the summary |
+| `platform-refresh` | `end`, `lookback_days`, `sources` (default: the four platform sources; an unknown or external name raises before any task), `ingest`, `build`, `docs`, `soft_ingest` | one `ingest_source` per platform source, `mode="refetch"` from `refetch_start` for the window sources and a whole-table replace for the snapshot; `check_source` for all thirteen; `build_facts`, `dbt_build`, `dbt_source_freshness`, `publish_summary` |
+| `platform-backfill` | `start`, `end`, `sources` (window sources only), `mode`, `build` | one `ingest_source` per `chunk_windows` window of `[start, end)`, visible progress and the natural retry unit; a window that fails stops its source and the next source still runs; with `build`, the build tasks and the summary |
 
 | task | run name | retries / delay / timeout | body |
 |---|---|---|---|
-| `ingest_source` | `ingest-<source>`, backfill `ingest-<source>-<window start>` | 1 / 60 s / 1,800 s | `core.ingest_one`; fails when the result is not `ok`. The request helpers already retry four times inside, so one more would multiply a dead OASIS; no result cache, since a cache hit would skip the file write while reporting success |
+| `ingest_source` | `ingest-<source>`, backfill `ingest-<source>-<window start>` | 1 / 60 s / 1,200 s | `core.ingest_one`; fails when the result is not `ok`. The request helpers already retry four times inside, so one more would multiply a dead OASIS; no result cache, since a cache hit would skip the file write while reporting success |
 | `check_source` | `check-<source>`, one per registered source | 0 / - / 120 s | `core.check_one` on the published file; a platform source with an error-severity problem fails the task; an external source reports (the forecast loop owns the file) and the summary carries the problems |
 | `build_facts` | `build-facts` | 0 / - / 900 s | `build.run_facts`; deterministic, a retry cannot help |
 | `dbt_build` | `dbt-build` | 0 / - / 1,200 s | `build.dbt_build` (deps if missing, build, run-results copy, docs, manifest timings); the `dbt-build` table artifact from the run results; a non-zero exit fails the task naming the failed nodes |
@@ -307,9 +307,16 @@ ARGS="..."` and `make backfill ARGS="..."` (the Makefile gives every run a priva
 | `publish_summary` | `publish-summary` | 0 | `lake/derived/exports/ingest_summary.json` (one object per source) and `pnl_summary.md` (data-through per price source, the last 14 operating dates of the book-of-record strategies with their settlement status, every warning); the `ingest-summary` table artifact |
 
 Sources run in a plain sequential loop with `return_state=True`, never `.map`: OASIS wants
-spaced requests (the core's throttle, not a concurrency limit), a task timeout interrupts
-blocking code on the main thread only, and a flow that merely waits on futures ends green with
-failed tasks inside. Every state is inspected.
+spaced requests (the core's throttle, not a concurrency limit), a task timeout interrupts a
+blocking call only for a direct call on the main thread, and a flow that merely waits on
+futures ends green with failed tasks inside. Every state is inspected. Neither flow carries a
+`timeout_seconds` of its own: Prefect interrupts a call from a SIGALRM handler that it installs
+only when none is there yet, and a flow timeout installs one first, which demotes every task
+timeout inside it to a watcher thread that lets a hung request run to its end before the task
+is marked TimedOut and retried whole (a flow test with a sleeping ingest and a one-second task
+timeout holds both attempts to the second). A run is bounded by its task timeouts: one hung
+OASIS source costs at most 2 x 1,200 s + 60 s, and the scheduled job's `timeout-minutes` is the
+outer bound.
 
 **Failure policy.** The flow ends `Failed` when a required source (`fmm_lmp`) failed its ingest
 or its audit, or when the dbt build failed; it ends `Completed` with a message (state name
@@ -346,7 +353,7 @@ see it.
 | Prefect Cloud `caiso-daily-loop/daily` | live, unchanged; the only deployment `prefect.yaml` names |
 | GitHub Actions `daily.yml` | live, unchanged: backup and alarm |
 | `ci.yml` | pull requests, manual dispatch and code pushes to `main` (data commits are excluded by `paths-ignore`); read-only |
-| `platform-refresh.yml` | daily at `30 21 * * *` UTC (14:30 PDT, 13:30 PST: after the bid deadline and the usual day-ahead publication all year) and on dispatch; `contents: read`; its own concurrency group; job timeout 60 minutes (one hung OASIS request can hold the ingest task for its 1,800 s timeout and the build needs its own time; a shorter limit would paint a slow day red). Runs `make refresh ARGS="--docs --soft-ingest"` against the Makefile's ephemeral Prefect API (`PREFECT_API_URL` and `PREFECT_API_KEY` are left unset, never set to empty strings, which makes Prefect's events worker fail), so FMM is caught up in the runner's checkout only; appends the PnL summary to the job summary; uploads the exports, the build manifest, the run results and the static dbt docs for 14 days; asserts that nothing the production loop stages was touched. An ingest failure proceeds on the committed data with a warning; freshness is warn-only; only an error-severity dbt test fails the job |
+| `platform-refresh.yml` | daily at `30 21 * * *` UTC (14:30 PDT, 13:30 PST: after the bid deadline and the usual day-ahead publication all year) and on dispatch; `contents: read`; its own concurrency group; job timeout 60 minutes (the ingest task is cut at 1,200 s and retried once after 60 s, so one hung OASIS source costs at most 2,460 s, and the install, the audit, the build and the docs need the rest; a shorter limit would paint a slow day red). Runs `make refresh ARGS="--docs --soft-ingest"` against the Makefile's ephemeral Prefect API (`PREFECT_API_URL` and `PREFECT_API_KEY` are left unset, never set to empty strings, which makes Prefect's events worker fail), so FMM is caught up in the runner's checkout only; appends the PnL summary to the job summary; uploads the exports, the build manifest, the run results and the static dbt docs for 14 days; asserts that nothing the production loop stages was touched. An ingest failure proceeds on the committed data with a warning; freshness is warn-only; only an error-severity dbt test fails the job |
 | `rehearse-issue.yml` | on the `rehearse-issue` label of a pull request, and by dispatch with two refs; read-only |
 | Prefect deployments for the platform flows | none, and no deployment file for them; see below |
 | Committing refreshed FMM or resource weather | by hand (section above), at least every few weeks: the scheduled job's request range grows by one day per day since the last commit, one request per 25 days. No automation pushes to `main` |

@@ -28,9 +28,11 @@ env:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    # One hung OASIS request can hold the ingest task for its 1,800 s timeout and the build
-    # needs its own time; a shorter limit would paint a slow day red, which the soft-failure
-    # rules exist to prevent.
+    # The ingest task is cut at 1,200 s and retried once after 60 s (the flow carries no
+    # timeout of its own, which is what lets the task's interrupt a hung request), so one hung
+    # OASIS source costs at most 2,460 s; the install, the audit, the build and the docs need
+    # the rest. A shorter limit would paint a slow day red, which the soft-failure rules exist
+    # to prevent.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

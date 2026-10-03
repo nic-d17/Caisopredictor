@@ -3,6 +3,7 @@ policy, the backfill windows, one run through the real ingest core, the summary 
 
 import dataclasses
 import json
+import time
 from datetime import date, timedelta
 
 import pytest
@@ -94,6 +95,40 @@ def test_a_required_source_that_is_not_ok_fails_the_flow_and_skips_dbt(fakes):
     result = state.result(raise_on_failure=False)
     row = next(r for r in result["ingest"] if r["source"] == "fmm_lmp")
     assert row["ok"] is False and "boom" in row["problems"][0]
+
+
+@pytest.mark.parametrize("flow", ["refresh", "backfill"])
+def test_the_ingest_timeout_interrupts_a_hung_call_on_both_attempts(fakes, monkeypatch, flow):
+    """The ingest timeout is only a bound if it interrupts the blocking call: Prefect raises in
+    the call from a SIGALRM handler, which it installs for a direct call on the main thread
+    only when no handler is there yet. A `timeout_seconds` on the flow would install one first
+    and demote every task timeout inside to a watcher thread that cannot interrupt a request
+    or a sleep (the body would run to its end, be marked TimedOut and be retried whole)."""
+    body = 5.0
+    attempts: list[float] = []  # how long each call ran before it was interrupted (or returned)
+
+    def hung_ingest(name, start=None, end=None, **kw):
+        t0 = time.monotonic()
+        try:
+            time.sleep(body)
+        finally:
+            attempts.append(time.monotonic() - t0)
+        return fakes.ingest_one(name, start, end, **kw)
+
+    monkeypatch.setattr(core, "ingest_one", hung_ingest)
+    monkeypatch.setattr(prefect_flows.ingest_source, "timeout_seconds", 1)
+    t0 = time.monotonic()
+    if flow == "refresh":
+        state = refresh(sources=["fmm_lmp"], build=False)
+    else:
+        state = backfill(start=date(2026, 1, 1), end=date(2026, 1, 10), sources=["fmm_lmp"])
+    wall = time.monotonic() - t0
+    assert state.is_failed() and "fmm_lmp" in state.message
+    assert len(attempts) == 2  # one retry
+    assert max(attempts) < body / 2, f"{attempts}: a call ran past its timeout"
+    assert wall < 2 * body, f"{wall:.1f} s: the timeout did not interrupt the call"
+    row = state.result(raise_on_failure=False)["ingest"][0]
+    assert row["ok"] is False and row["problems"][0].startswith("TimedOut")
 
 
 def test_an_optional_source_failing_completes_with_a_message_and_dbt_runs(fakes):

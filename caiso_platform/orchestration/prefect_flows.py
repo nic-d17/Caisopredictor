@@ -9,8 +9,15 @@ builds the derived facts, runs `dbt build` as a subprocess and publishes a summa
 pushes; a refreshed FMM file is committed by hand.
 
 Tasks run in a plain sequential loop with `return_state=True`, never `.map`: OASIS wants spaced
-requests, a task timeout interrupts blocking code on the main thread only, and a flow that merely
-waits on futures ends green with failed tasks inside. Every state is inspected. The flow ends
+requests, a task timeout interrupts a blocking call only for a direct call on the main thread,
+and a flow that merely waits on futures ends green with failed tasks inside. Every state is
+inspected. The flows carry no `timeout_seconds` of their own: Prefect interrupts a call from a
+SIGALRM handler that it installs only when none is there yet, and a flow timeout installs one
+first, which demotes every task timeout inside it to a watcher thread that lets a hung request
+run to its end before the task is marked TimedOut and retried whole. A run is bounded by its
+task timeouts instead: the ingest task is cut at 1,200 s and retried once after 60 s, so one
+hung OASIS source costs at most 2,460 s, and the scheduled job's `timeout-minutes` (60) is the
+outer bound with the audit, the build and the docs in the remainder. The flow ends
 `Failed(message=...)` when a required source or the dbt build failed, and `Completed(message=...)`
 naming the optional failures and the external-check problems otherwise: never a silent green.
 Ingest tasks carry no result cache (a cache hit would skip the file write while reporting
@@ -80,7 +87,7 @@ def describe(result: core.IngestResult) -> str:
     task_run_name="ingest-{name}",
     retries=1,
     retry_delay_seconds=60,
-    timeout_seconds=1800,
+    timeout_seconds=1200,
     cache_policy=NO_CACHE,
 )
 def ingest_source(
@@ -88,7 +95,10 @@ def ingest_source(
 ) -> core.IngestResult:
     """One `ingest_one` call: a window of a window source, or the whole table of a snapshot
     source. Fails when the result is not `ok`, so the retry is the whole call (chunks already
-    published stay published; `missing` mode skips them, `refetch` re-requests them)."""
+    published stay published; `missing` mode skips them, `refetch` re-requests them). The
+    timeout interrupts the request (the flow installs no alarm of its own, see the module
+    docstring); the core's `finally` blocks still run, so the throttle mark and the stage
+    cleanup hold and nothing half-written is published."""
     result = core.ingest_one(name, start, end, mode=mode, lookback_days=lookback_days, ctx=_ctx())
     logger = get_run_logger()
     logger.info(describe(result))
@@ -348,7 +358,7 @@ class _Run:
         return Completed(message=message, data=self.as_dict(message))
 
 
-@flow(name="platform-refresh", log_prints=True, timeout_seconds=3600)
+@flow(name="platform-refresh", log_prints=True)  # no flow timeout: it would disarm the tasks'
 def platform_refresh(
     end: date | None = None,
     lookback_days: int | None = None,
@@ -386,7 +396,7 @@ def platform_refresh(
     return run.final_state(soft_ingest=soft_ingest, summary_line=line)
 
 
-@flow(name="platform-backfill", log_prints=True, timeout_seconds=6 * 3600)
+@flow(name="platform-backfill", log_prints=True)  # no flow timeout: it would disarm the tasks'
 def platform_backfill(
     start: date, end: date, sources: list[str], mode: str = "missing", build: bool = False
 ) -> dict:

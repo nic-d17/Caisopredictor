@@ -1,6 +1,7 @@
 """Prefect isolation: the package guard in a subprocess whose HOME holds a profile shaped like a
-logged-in one, the test session's own ephemeral profile, and the two deployment-facing files
-that must keep production's shape (prefect.yaml, the scheduled workflow)."""
+logged-in one, the test session's own ephemeral profile, the two deployment-facing files that
+must keep production's shape (prefect.yaml, the scheduled workflow), and the time budget the
+scheduled job gives a hung source."""
 
 import os
 import subprocess
@@ -23,6 +24,7 @@ print(s.api.url or "-")
 print("key-set" if s.api.key else "no-key")
 """
 CLOUD_URL = "https://api.prefect.cloud/api/accounts/0/workspaces/0"
+REFRESH_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "platform-refresh.yml"
 
 
 def _logged_in_home(tmp_path) -> Path:
@@ -103,8 +105,7 @@ def test_prefect_yaml_still_names_exactly_the_daily_deployment():
 
 
 def test_platform_refresh_workflow_is_read_only_scheduled_and_isolated():
-    path = REPO_ROOT / ".github" / "workflows" / "platform-refresh.yml"
-    text = path.read_text()
+    text = REFRESH_WORKFLOW.read_text()
     body = yaml.safe_load(text)
     assert body["permissions"] == {"contents": "read"}
     assert "contents: write" not in text
@@ -120,3 +121,19 @@ def test_platform_refresh_workflow_is_read_only_scheduled_and_isolated():
     assert 'make refresh ARGS="--docs --soft-ingest" PY=python' in commands
     assert "git add --dry-run forecasts data models daily_loop.sh" in commands
     assert "git push" not in commands and "git commit" not in commands
+
+
+def test_the_job_budget_covers_one_hung_source_and_the_flows_carry_no_timeout():
+    """The ingest timeout bounds a hung request only because the flows install no alarm of
+    their own (the flow tests prove the interruption); the job's limit must then hold two
+    attempts of it, the retry delay, and the install, audit, build and docs around them."""
+    from caiso_platform.orchestration import prefect_flows
+
+    assert prefect_flows.platform_refresh.timeout_seconds is None
+    assert prefect_flows.platform_backfill.timeout_seconds is None
+    ingest = prefect_flows.ingest_source
+    assert (ingest.retries, ingest.retry_delay_seconds, ingest.timeout_seconds) == (1, 60, 1200)
+    body = yaml.safe_load(REFRESH_WORKFLOW.read_text())
+    job_seconds = body["jobs"]["refresh"]["timeout-minutes"] * 60
+    hung_source = (ingest.retries + 1) * ingest.timeout_seconds + ingest.retry_delay_seconds
+    assert hung_source + 15 * 60 <= job_seconds  # fifteen minutes for everything else

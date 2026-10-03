@@ -100,4 +100,4 @@ def test_write_ingest_summary_holds_one_object_per_registered_source(tmp_ctx):
     assert body["sources"][4]["problems"] == [] and body["sources"][4]["ok"] is True
     assert body["sources"][5]["ok"] is None  # neither ingested nor checked
     assert summary.check_row("fmm_lmp", ["day x has 95 intervals"])["ok"] is False
-    assert summary.failure_row("fmm_lmp", "TimedOut: 1800 s")["ok"] is False
+    assert summary.failure_row("fmm_lmp", "TimedOut: 1200 s")["ok"] is False
