@@ -1,0 +1,119 @@
+version: 2
+models:
+  - name: fct_fmm_prices_15min
+    description: >
+      Fifteen-minute market prices at the node, one row per interval start: the four components,
+      the hour and operating date, the fetch stamp and the price status (provisional until the
+      fetch's UTC date is rt_final_after_days after the interval's, then final). The one
+      incremental model of the warehouse (delete+insert on the key), filtered on a LOAD-time
+      watermark: `fetched_at_utc >= max(fetched_at_utc)` of the table. Load time rather than
+      event time because real-time prices arrive provisional and are corrected by later fetches,
+      and the backfill lands older tranches after newer ones: an event-time lookback would
+      silently drop back-filled rows and old corrections. The `>=` keeps a chunk promoted
+      between two builds of one ingest run; the coalesce lets the first build run on the
+      header-only placeholder and leave an empty table. The singular test
+      prices__fmm_15min_matches_files fails the build whenever this table and the staging view
+      disagree, because delete+insert never removes rows the files lost: then `make clean` or
+      `--full-refresh`.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per node and fifteen-minute interval start"}
+    constraints:
+      - type: primary_key
+        columns: [node, interval_start_utc]
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [node, interval_start_utc]
+      - complete_operating_days:
+          arguments:
+            ts_column: interval_start_utc
+            intervals_per_hour: 4
+            group_by: [node]
+          config:
+            severity: warn
+      - dbt_utils.expression_is_true:
+          name: fct_fmm_prices_15min_component_identity
+          arguments:
+            expression: "round(abs(lmp_usd_mwh - (mce_usd_mwh + mcc_usd_mwh + mcl_usd_mwh + mghg_usd_mwh)), 6) <= 1e-4"
+      - dbt_utils.expression_is_true:
+          name: fct_fmm_prices_15min_interval_on_the_quarter_hour
+          arguments:
+            expression: "minute(interval_start_utc at time zone 'UTC') in (0, 15, 30, 45)"
+    columns:
+      - {name: node, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("node") }}'}
+      - {name: interval_start_utc, data_type: timestamptz, constraints: [{type: not_null}], description: "Start of the fifteen-minute interval, UTC."}
+      - {name: lmp_usd_mwh, data_type: double, description: "Total FMM LMP, $/MWh."}
+      - {name: mce_usd_mwh, data_type: double, description: "Marginal energy component, $/MWh."}
+      - {name: mcc_usd_mwh, data_type: double, description: "Marginal congestion component, $/MWh."}
+      - {name: mcl_usd_mwh, data_type: double, description: "Marginal loss component, $/MWh."}
+      - {name: mghg_usd_mwh, data_type: double, description: "Marginal greenhouse-gas component, $/MWh."}
+      - {name: fetched_at_utc, data_type: timestamptz, description: "UTC instant of the fetch that last wrote or confirmed the row; the incremental watermark."}
+      - name: ts_utc_hour
+        data_type: timestamptz
+        description: "The UTC hour the interval falls in: how the table joins dim_hour and rolls up."
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_hour'), field: ts_utc}
+      - {name: opr_date, data_type: date, description: '{{ doc("opr_date") }}'}
+      - name: interval_in_hour
+        data_type: integer
+        description: "Position of the interval within its hour, 1 to 4."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [1, 2, 3, 4], quote: false}
+      - name: price_status
+        data_type: varchar
+        description: '{{ doc("price_status") }}'
+        data_tests:
+          - accepted_values:
+              arguments: {values: [provisional, final]}
+  - name: fct_prices_hourly
+    description: >
+      Day-ahead and real-time price per node and UTC hour: the DA LMP and congestion component,
+      the hourly FMM mean (null unless four intervals exist), the number of intervals, the
+      day-ahead minus real-time spread and the status of the real-time price. Every DA hour is
+      present; hours without a real-time price carry zero intervals and the status missing.
+      Prices are at the SP15 trading hub, not a node; no fees, uplift or GMC.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per node and UTC hour with a day-ahead price"}
+    constraints:
+      - type: primary_key
+        columns: [node, ts_utc]
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [node, ts_utc]
+      - dbt_utils.expression_is_true:
+          name: fct_prices_hourly_rt_price_only_with_four_intervals
+          arguments:
+            expression: "(rt_fmm_lmp_usd_mwh is null) = (n_fmm_intervals < 4)"
+    columns:
+      - {name: node, data_type: varchar, constraints: [{type: not_null}], description: '{{ doc("node") }}'}
+      - name: ts_utc
+        data_type: timestamptz
+        constraints: [{type: not_null}]
+        description: '{{ doc("ts_utc") }}'
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_hour'), field: ts_utc}
+      - {name: opr_date, data_type: date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, data_type: integer, description: '{{ doc("hour_seq") }}'}
+      - {name: he_pt, data_type: integer, description: '{{ doc("he_pt") }}'}
+      - {name: da_lmp_usd_mwh, data_type: double, description: "Day-ahead LMP, $/MWh (fetched once, never re-read: first_fetch)."}
+      - {name: da_mcc_usd_mwh, data_type: double, description: "Day-ahead marginal congestion component, $/MWh."}
+      - {name: rt_fmm_lmp_usd_mwh, data_type: double, description: "Mean of the four FMM LMPs of the hour, $/MWh; null unless all four exist."}
+      - name: n_fmm_intervals
+        data_type: integer
+        description: "Fifteen-minute intervals present in the hour, 0 to 4."
+        data_tests:
+          - accepted_values:
+              arguments: {values: [0, 1, 2, 3, 4], quote: false}
+      - {name: dart_usd_mwh, data_type: double, description: "da_lmp_usd_mwh - rt_fmm_lmp_usd_mwh, $/MWh; null where the real-time price is."}
+      - name: rt_price_status
+        data_type: varchar
+        description: '{{ doc("price_status") }}'
+        data_tests:
+          - accepted_values:
+              arguments: {values: [missing, provisional, final]}

@@ -1,0 +1,47 @@
+version: 2
+models:
+  - name: stg_caiso_rt__fmm_lmp
+    description: >
+      Fifteen-minute market (FMM) LMP and components at the node, one row per interval start,
+      exactly as the committed year files hold them. The identity lmp = mce + mcc + mcl + mghg
+      holds on every row the ingest accepts (intervals that break it are quarantined before
+      they reach the file), and the fetch stamp is what decides price finality downstream.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [node, interval_start_utc]
+      - dbt_utils.expression_is_true:
+          name: stg_caiso_rt__fmm_lmp_interval_on_the_quarter_hour
+          arguments:
+            expression: "minute(interval_start_utc at time zone 'UTC') in (0, 15, 30, 45)"
+      - dbt_utils.expression_is_true:
+          name: stg_caiso_rt__fmm_lmp_component_identity
+          arguments:
+            expression: "round(abs(lmp_usd_mwh - (mce_usd_mwh + mcc_usd_mwh + mcl_usd_mwh + mghg_usd_mwh)), 6) <= 1e-4"
+    columns:
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: interval_start_utc
+        description: Start of the fifteen-minute interval, UTC.
+        data_tests: [not_null]
+      - name: lmp_usd_mwh
+        description: Total FMM LMP, $/MWh, as published (five decimals).
+        data_tests: [not_null]
+      - name: mce_usd_mwh
+        description: Marginal energy component, $/MWh.
+        data_tests: [not_null]
+      - name: mcc_usd_mwh
+        description: Marginal congestion component, $/MWh.
+        data_tests: [not_null]
+      - name: mcl_usd_mwh
+        description: Marginal loss component, $/MWh.
+        data_tests: [not_null]
+      - name: mghg_usd_mwh
+        description: Marginal greenhouse-gas component, $/MWh (non-zero at this hub in some intervals).
+        data_tests: [not_null]
+      - name: fetched_at_utc
+        description: >
+          UTC instant of the fetch that last wrote or confirmed the row. Finality is decided on
+          its UTC date: final once that date is rt_final_after_days after the interval's.
+        data_tests: [not_null]

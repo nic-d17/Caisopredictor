@@ -1,0 +1,26 @@
+version: 2
+sources:
+  - name: caiso_rt
+    description: >
+      Real-time (fifteen-minute market) prices committed under lake/raw/ by
+      `python -m caiso_platform ingest run --sources fmm_lmp`. Read in place at build time. Every
+      year file of the node directory is unioned by header name; known_gaps.csv sits one level up
+      and is not matched by the glob.
+    config:
+      meta:
+        formatter: oldstyle
+      # Freshness is configured here because this project refreshes the source itself (the
+      # production caches under data/ carry none). ts_utc is the interval start; a warning
+      # after twelve days means the refresh has not run since the last price was published.
+      loaded_at_field: ts_utc
+      freshness:
+        warn_after: {count: 12, period: day}
+    tables:
+      - name: fmm_lmp
+        description: >
+          OASIS PRC_RTPD_LMP version 3, market_run_id RTPD: the fifteen-minute market LMP and its
+          four components at the node, interval start in UTC, with the UTC instant of the fetch
+          that last wrote or confirmed each row.
+        config:
+          meta:
+            external_location: "read_csv('{{ var('lake_raw_dir') }}/fmm_lmp/{{ var('node') }}/*.csv', header=true, union_by_name=true, types={'ts_utc': 'TIMESTAMPTZ', 'lmp': 'DOUBLE', 'mce': 'DOUBLE', 'mcc': 'DOUBLE', 'mcl': 'DOUBLE', 'mghg': 'DOUBLE', 'fetched_at_utc': 'TIMESTAMPTZ'})"
