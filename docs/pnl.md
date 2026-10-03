@@ -116,16 +116,14 @@ lacks its price. The newest live issue is a pending position-day every morning; 
 evaluation window ends before it, so published figures do not move between a morning and an
 evening state of the data.
 
-The supply book's two marts count different hours on those partial days, on purpose. The supply
-ledger prices every hour that has a day-ahead price and `rpt_supply_resource_yearly`
-(`docs/simulator.md`) sums the same hours, the cache's partial first day (2023-03-31, seven
-priced hours: the history starts at UTC midnight) and, after an afternoon fetch, its partial
-last day included; the daily table carries complete days only. On a calendar year that holds
-such a day the yearly report therefore equals the sum of the daily table's supply rows plus
-exactly that part-day's revenue, and `pnl__supply_yearly_equals_daily_plus_partial_days` holds
-the two marts to that relation on every build; on a year whose cache days are all whole (2024,
-2025) the two agree outright. Partial years are flagged in the yearly report and never featured,
-so no published figure carries a part-day.
+The supply book counts the same hours everywhere. `int_supply__delivered_hourly` keeps only
+Pacific days with a day-ahead price in every hour, so the cache's partial first day
+(2023-03-31, seven priced hours: the history starts at UTC midnight) and, after an afternoon
+fetch, its partial last day are positions nowhere: not in the supply ledger, not in the daily
+table and not in `rpt_supply_resource_yearly` (`docs/simulator.md`). Per resource, strategy and
+calendar year the yearly report therefore equals the sum of the daily table's supply rows, and
+`pnl__supply_yearly_equals_daily_pnl` holds the two marts to that identity on every build.
+Partial years are flagged in the yearly report and never featured.
 
 ## Strategies and baselines
 
@@ -220,8 +218,8 @@ implies (about $0.34 to $2.15 per MWh); it is an assumption and is labelled as o
 | the attribution identity holds and `selection_usd` equals an independent per-hour recomputation from the awards | `pnl__trading_attribution_identity`, `pnl__trading_selection_recomputed_from_awards` |
 | every strategy of a book has the book-of-record strategy's day set on replay and live windows | `pnl__day_sets_equal_across_strategies` |
 | bids are issue-legal; live positions match the position-eligible issues in both directions; no position on an in-sample or partial replay day | `pnl__bids_are_issue_legal`, `pnl__live_positions_match_eligible_issues`, `pnl__no_position_on_in_sample_replay_days` |
-| the daily table equals the ledger rolled up, every ledger day has a spine row (the partial supply days excepted), no partially settled day carries dollars, no fan-out on the DST days, `amount = energy * price` on every settled line | `pnl__daily_equals_ledger_rollup`, `pnl__ledger_days_have_spine_rows`, `pnl__unsettled_days_carry_no_dollars`, `pnl__no_fanout_on_dst_days`, `pnl__amount_equals_energy_times_price` |
-| per resource, strategy and year, the supply yearly report equals the daily table plus the revenue of the partial cache days it alone counts | `pnl__supply_yearly_equals_daily_plus_partial_days` |
+| the daily table equals the ledger rolled up, every ledger day has a spine row, no partially settled day carries dollars, no fan-out on the DST days, `amount = energy * price` on every settled line | `pnl__daily_equals_ledger_rollup`, `pnl__ledger_days_have_spine_rows`, `pnl__unsettled_days_carry_no_dollars`, `pnl__no_fanout_on_dst_days`, `pnl__amount_equals_energy_times_price` |
+| per resource, strategy and year, the supply yearly report equals the daily table's supply rows | `pnl__supply_yearly_equals_daily_pnl` |
 | schedules depend on the decision prices alone: eight seeded days rebuilt from a forecast-only frame equal the full run | `tests/platform/facts/test_facts_dispatch.py` |
 | the newest issue day is a pending position-day with null dollars on the morning state, excluded from every summary | `tests/warehouse/test_pnl_pending_day.py` |
 

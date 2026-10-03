@@ -10,6 +10,7 @@ import pytest
 
 from caiso_platform.io import read_parquet
 from caiso_platform.seeds import read_seed
+from caiso_platform.timeutil import complete_pt_days
 
 pytestmark = pytest.mark.warehouse
 
@@ -24,6 +25,11 @@ def _reference(ctx) -> pd.DataFrame:
     lmp = pd.read_csv(ctx.data_dir / f"lmp_{ctx.node}.csv")
     lmp["ts_utc"] = pd.to_datetime(lmp["ts_utc"], utc=True)
     priced = gen.merge(lmp[["ts_utc", "lmp"]], on="ts_utc", how="inner")
+    # Only Pacific days with a price in every hour are positions (the cache's first and last
+    # days are partial), as int_supply__delivered_hourly keeps them.
+    priced["opr_date"] = priced["ts_utc"].dt.tz_convert(MARKET_TZ).dt.date
+    complete = set(complete_pt_days(pd.DatetimeIndex(priced["ts_utc"].drop_duplicates())))
+    priced = priced[priced["opr_date"].isin(complete)]
     priced["year"] = priced["ts_utc"].dt.tz_convert(MARKET_TZ).dt.year
     strategies = read_seed("strategies", ctx)
     rows = []
@@ -111,17 +117,10 @@ def test_daily_pnl_carries_the_supply_revenue(request, fixture):
         .sort_index()
     )
     assert len(daily) > 0 and (daily["unsettled"] == 0).all()
-    # A supply position-day is a Pacific day with a price in every hour; the first and last
-    # days of the price cache are partial and are not position-days, so the daily table
-    # carries the yearly revenue of the complete days.
     yearly = (
         wh.query(
-            "with days as ("
-            "  select g.resource_id, g.strategy_id, g.opr_date, sum(g.revenue_usd) as revenue_usd "
-            "  from marts.fct_resource_generation_hourly g join marts.dim_date d using (opr_date) "
-            "  group by all having count(*) = any_value(d.hours_in_day)) "
-            "select resource_id, strategy_id, year(opr_date) as year, "
-            "sum(revenue_usd) as revenue_usd from days group by all"
+            "select resource_id, strategy_id, year, revenue_usd "
+            "from marts.rpt_supply_resource_yearly"
         )
         .set_index(["resource_id", "strategy_id", "year"])
         .sort_index()

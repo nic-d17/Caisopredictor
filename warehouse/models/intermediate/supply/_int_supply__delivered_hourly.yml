@@ -4,7 +4,10 @@ models:
     description: >
       Simulated generation settled against the day-ahead price: one row per resource, supply
       strategy and hour that has a DA price (inner join; simulated generation beyond the price
-      history is not a position). Each strategy's offer floor decides delivery: supply delivers
+      history is not a position), on Pacific days that have a DA price in every hour (the
+      cache's partial first and last days are not positions, so the ledger, the daily PnL
+      spine and the yearly report count the same hours). Each strategy's offer floor decides
+      delivery: supply delivers
       when the price is at or above the floor (`price >= floor`, so a zero-price hour is
       delivered at zero revenue; a null floor delivers everything); the trading book clears on a
       strict inequality. Curtailment is perfect foresight against the cleared DA price, which is
@@ -62,6 +65,12 @@ unit_tests:
           - {node: HUB, ts_utc: "2025-06-20 19:00:00+00", lmp_usd_mwh: -5.0}
           - {node: HUB, ts_utc: "2025-06-20 20:00:00+00", lmp_usd_mwh: 0.0}
           - {node: HUB, ts_utc: "2025-06-20 21:00:00+00", lmp_usd_mwh: 12.5}
+      - input: ref('dim_hour')
+        # Three mocked hours form the whole "day", so the complete-day rule keeps them all.
+        rows:
+          - {ts_utc: "2025-06-20 19:00:00+00", opr_date: 2025-06-20, hours_in_day: 3}
+          - {ts_utc: "2025-06-20 20:00:00+00", opr_date: 2025-06-20, hours_in_day: 3}
+          - {ts_utc: "2025-06-20 21:00:00+00", opr_date: 2025-06-20, hours_in_day: 3}
       - input: ref('dim_strategy')
         rows:
           - {strategy_id: curtail_negative, book: supply, offer_floor_usd_mwh: 0.0}

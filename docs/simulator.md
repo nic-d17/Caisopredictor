@@ -124,7 +124,10 @@ hysteresis. Using 10 m wind for module cooling overstates cooling a little.
 ## Settlement and the yearly report
 
 `int_supply__delivered_hourly` joins the generation to `fct_dam_prices_hourly` on the hour (an
-hour without a day-ahead price is not a position) and crosses it with the supply strategies of
+hour without a day-ahead price is not a position, and only Pacific days with a price in every
+hour are positions: the price cache's partial first and last days are kept out, so the supply
+ledger, the daily PnL table and the yearly report count the same hours) and crosses it with the
+supply strategies of
 the `strategies` seed: `curtail_negative` (offer floor 0 $/MWh, the book of record) and
 `must_run` (no floor). Supply delivers at `price >= floor`, so a zero-price hour is delivered at
 zero revenue; the trading book clears on a strict inequality. Curtailment is perfect foresight

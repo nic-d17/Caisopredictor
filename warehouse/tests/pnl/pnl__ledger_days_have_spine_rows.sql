@@ -1,9 +1,8 @@
 -- Every ledger day has a position-day in the spine, so no dollars can vanish from the daily
--- table. The one documented exception is a supply day on which the priced generation hours
--- number fewer than the day's hours: the day-ahead cache's first and last Pacific days are
--- partial, the supply ledger prices the hours it has, and the spine keeps such a part-day out
--- of the daily table on purpose (a 17-hour day must not become a settled day with a 17-hour
--- revenue).
+-- table. No exception: the supply ledger prices complete Pacific days only
+-- (int_supply__delivered_hourly), the same days the spine keeps, so a supply row here would
+-- mean a part-day reached the ledger; its priced-hour count is returned next to the row so the
+-- failure says so (a 17-hour day must not become a settled day with a 17-hour revenue).
 with ledger_days as (
     select opr_date, book, strategy_id, asset_id, forecast_source
     from {{ ref('fct_settlement_hourly') }}
@@ -31,4 +30,3 @@ left join supply_hours s
   on l.book = 'supply' and s.opr_date = l.opr_date
  and s.strategy_id = l.strategy_id and s.asset_id = l.asset_id
 where p.opr_date is null
-  and not coalesce(s.n_priced_hours < s.hours_in_day, false)

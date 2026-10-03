@@ -1,8 +1,9 @@
 -- Simulated generation settled against the day-ahead price under each supply strategy's offer
--- floor. Inner join to the prices: an hour without a DA price is not a position. Cross join to
--- the supply strategies: the floor is a property of the strategy, so changing it needs no
--- re-simulation. Supply delivers at price >= floor (a zero-price hour is delivered at zero
--- revenue); the trading book clears on a strict inequality.
+-- floor. Inner join to the prices: an hour without a DA price is not a position, and only
+-- Pacific days with a price in every hour are positions. Cross join to the supply strategies:
+-- the floor is a property of the strategy, so changing it needs no re-simulation. Supply
+-- delivers at price >= floor (a zero-price hour is delivered at zero revenue); the trading
+-- book clears on a strict inequality.
 with strategies as (
     select strategy_id, offer_floor_usd_mwh
     from {{ ref('dim_strategy') }}
@@ -19,6 +20,11 @@ priced as (
     from {{ ref('stg_resources__generation') }} g
     join {{ ref('stg_resources__registry') }} r using (resource_id)
     join {{ ref('fct_dam_prices_hourly') }} p on p.node = r.node and p.ts_utc = g.ts_utc
+    join {{ ref('dim_hour') }} h on h.ts_utc = g.ts_utc
+    -- A supply position is a whole Pacific day: the cache's first and last days are partial
+    -- (requests end at UTC midnight), and a part-day is priced nowhere, so the ledger, the
+    -- daily PnL spine and the yearly report count the same hours.
+    qualify count(*) over (partition by g.resource_id, h.opr_date) = h.hours_in_day
 ),
 
 delivered as (

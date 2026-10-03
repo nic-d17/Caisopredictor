@@ -7,9 +7,9 @@ models:
       line. Storage: every row of the dispatch control table, idle days included. Trading:
       every distinct bid day of a strategy and source. Supply: every Pacific day on which a
       portfolio resource has a priced hour for every hour of the day, so the partial first and
-      last days of the day-ahead cache are not position-days (the supply ledger and the yearly
-      supply report still price those part-days; `pnl__supply_yearly_equals_daily_plus_partial_days`
-      pins the difference to exactly their revenue). `has_all_prices` is true when
+      last days of the day-ahead cache are not position-days (the supply ledger keeps the same
+      complete days, so `pnl__supply_yearly_equals_daily_pnl` holds the yearly supply report
+      and the daily table to the same dollars). `has_all_prices` is true when
       every position hour has the price its book settles on (storage and supply: the day-ahead
       price; trading: the day-ahead price and four fifteen-minute intervals).
     data_tests:
