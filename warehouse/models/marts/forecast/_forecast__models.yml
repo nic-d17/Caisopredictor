@@ -1,0 +1,62 @@
+version: 2
+models:
+  - name: fct_forecast_hourly
+    description: >
+      Hourly price forecasts from both sources: `live` rows are the position-eligible issues of
+      the production record (issued before the bid deadline, complete, one day ahead); `replay`
+      rows are the offline reconstruction at horizons 1 to 7, in-sample days included and
+      flagged. Calendar labels come from `dim_hour`.
+    config:
+      contract: {enforced: true}
+      meta: {grain: "one row per forecast source, horizon, node and UTC hour"}
+    constraints:
+      - type: primary_key
+        columns: [forecast_source, horizon_days, node, ts_utc]
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [forecast_source, horizon_days, node, ts_utc]
+      - dbt_utils.expression_is_true:
+          name: fct_forecast_hourly_band_ordered
+          arguments:
+            expression: "p10 <= p50 and p50 <= p90"
+      - dbt_utils.expression_is_true:
+          name: fct_forecast_hourly_live_rows_are_horizon_1_with_provenance
+          arguments:
+            expression: "horizon_days = 1 and issued_at_utc is not null and model_gen is not null and not in_sample and is_complete_day"
+            where: "forecast_source = 'live'"
+    columns:
+      - name: forecast_source
+        data_type: varchar
+        description: '{{ doc("forecast_source") }}'
+        constraints: [{type: not_null}]
+        data_tests:
+          - accepted_values:
+              arguments: {values: [live, replay]}
+      - name: horizon_days
+        data_type: integer
+        description: '{{ doc("horizon_days") }}'
+        constraints: [{type: not_null}]
+      - name: node
+        data_type: varchar
+        description: '{{ doc("node") }}'
+        constraints: [{type: not_null}]
+      - name: ts_utc
+        data_type: timestamptz
+        description: '{{ doc("ts_utc") }}'
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments: {to: ref('dim_hour'), field: ts_utc}
+      - {name: opr_date, data_type: date, description: '{{ doc("opr_date") }}'}
+      - {name: hour_seq, data_type: integer, description: '{{ doc("hour_seq") }}'}
+      - {name: he_pt, data_type: integer, description: '{{ doc("he_pt") }}'}
+      - {name: p10, data_type: double, description: '{{ doc("p10") }}'}
+      - {name: p50, data_type: double, description: '{{ doc("p50") }}'}
+      - {name: p90, data_type: double, description: '{{ doc("p90") }}'}
+      - {name: p50_before, data_type: double, description: "Replay only: the P50 before the walk-forward recentering, $/MWh. Null on live rows."}
+      - {name: issued_at_utc, data_type: timestamptz, description: "Live only: the instant the file was issued. Null on replay rows, whose information cutoff is the issue day implied by the horizon."}
+      - {name: model_gen, data_type: varchar, description: "Live only: the engine and training-date tag of the issue."}
+      - {name: in_sample, data_type: boolean, description: "True on replay days the P50 was trained on; always false on live rows."}
+      - {name: is_complete_day, data_type: boolean, description: "True when every hour of the Pacific day is present for this source and horizon."}
+      - {name: is_skill_eligible, data_type: boolean, description: '{{ doc("forecast__is_skill_eligible") }}'}

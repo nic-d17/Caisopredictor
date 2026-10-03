@@ -1,0 +1,182 @@
+version: 2
+models:
+  - name: int_forecasts__issues
+    description: >
+      One row per issued forecast file: its status against the 10:00 Pacific bid deadline
+      (live, late, untagged, reissue_file), its horizon, its completeness, and whether it may
+      enter the k=1 books (`is_position_eligible`: live, complete and horizon 1).
+    columns:
+      - name: file_name
+        description: Forecast file name, the key.
+        data_tests: [unique, not_null]
+      - name: node
+        description: '{{ doc("node") }}'
+      - name: target_date
+        description: Pacific delivery date.
+        data_tests: [not_null]
+      - name: is_reissue_file
+        description: True for `.reissue-` files.
+      - name: issued_at_utc
+        description: Issue instant; null for the two legacy files.
+      - name: model_gen
+        description: Engine and training-date tag; null for the two legacy files.
+      - name: bid_deadline_utc
+        description: 10:00 Pacific on the day before `target_date`, as an instant; correct across both DST changes.
+        data_tests: [not_null]
+      - name: issue_status
+        description: '{{ doc("forecast__issue_status") }}'
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [live, late, untagged, reissue_file]}
+      - name: horizon_days
+        description: '{{ doc("horizon_days") }} Null where the issue instant is unknown.'
+      - name: n_rows_in_file
+        description: Rows in the file.
+      - name: expected_hours
+        description: Hours of the target date (23, 24 or 25).
+      - name: is_complete
+        description: True when the file holds exactly one row per hour of its day and every row has a UTC key.
+        data_tests: [not_null]
+      - name: is_position_eligible
+        description: True when the issue was live, complete and one day ahead. Only these files become `live` rows of `fct_forecast_hourly` and positions in the books.
+        data_tests: [not_null]
+
+  - name: int_forecasts__naive_baselines
+    description: >
+      Persistence baselines for every priced hour and horizon 1..7: the price of the same
+      Pacific clock hour on the issue day (`naive_recent_usd_mwh`) and seven days earlier
+      (`naive_weekly_usd_mwh`), looked up the way the forecaster does it (by date and clock
+      hour, the later instant winning on the repeated hour; null where the hour does not exist).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [node, ts_utc, horizon_days]
+    columns:
+      - name: node
+        description: '{{ doc("node") }}'
+        data_tests: [not_null]
+      - name: ts_utc
+        description: '{{ doc("ts_utc") }}'
+        data_tests: [not_null]
+      - name: horizon_days
+        description: '{{ doc("horizon_days") }}'
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments: {values: [1, 2, 3, 4, 5, 6, 7]}
+      - name: naive_recent_usd_mwh
+        description: Day-ahead LMP of the same Pacific clock hour `horizon_days` earlier, $/MWh.
+      - name: naive_weekly_usd_mwh
+        description: Day-ahead LMP of the same Pacific clock hour seven days earlier, $/MWh.
+
+unit_tests:
+  - name: int_forecasts__issues__status_horizon_and_eligibility
+    description: >
+      The real file states of the production record: a legacy file without a stamp, the
+      2026-07-06 file stamped 02:12Z the next UTC day (19:12 Pacific, late), a 09:55 Pacific
+      issue (live), a 10:01 Pacific issue (late), a reissue file issued before the deadline, a
+      live k=2 issue (never position-eligible), an incomplete live file, and the deadline on
+      both sides of the November DST change (17:00 UTC before it, 18:00 UTC after it).
+    model: int_forecasts__issues
+    given:
+      - input: ref('stg_forecaster__issued_forecasts')
+        rows:
+          - {file_name: legacy.csv, node: TH_SP15_GEN-APND, target_date: 2026-07-04, is_reissue_file: false, ts_utc: "2026-07-04 07:00:00+00", n_rows_in_file: 24, expected_hours: 24}
+          - {file_name: late_evening.csv, node: TH_SP15_GEN-APND, target_date: 2026-07-06, is_reissue_file: false, issued_at_utc: "2026-07-06 02:12:46.467191+00", model_gen: fcst@2026-07-06, ts_utc: "2026-07-06 07:00:00+00", n_rows_in_file: 24, expected_hours: 24}
+          - {file_name: live_0955.csv, node: TH_SP15_GEN-APND, target_date: 2026-07-07, is_reissue_file: false, issued_at_utc: "2026-07-06 16:55:00+00", model_gen: fcst@2026-07-06+wf, ts_utc: "2026-07-07 07:00:00+00", n_rows_in_file: 24, expected_hours: 24}
+          - {file_name: late_1001.csv, node: TH_SP15_GEN-APND, target_date: 2026-07-08, is_reissue_file: false, issued_at_utc: "2026-07-07 17:01:00+00", model_gen: fcst@2026-07-06+wf, ts_utc: "2026-07-08 07:00:00+00", n_rows_in_file: 24, expected_hours: 24}
+          - {file_name: reissue.csv, node: TH_SP15_GEN-APND, target_date: 2026-07-13, is_reissue_file: true, issued_at_utc: "2026-07-12 16:00:00+00", model_gen: fcst@2026-07-06+wf, ts_utc: "2026-07-13 07:00:00+00", n_rows_in_file: 24, expected_hours: 24}
+          - {file_name: live_k2.csv, node: TH_SP15_GEN-APND, target_date: 2026-07-15, is_reissue_file: false, issued_at_utc: "2026-07-13 16:30:00+00", model_gen: fcst@2026-07-06+wf, ts_utc: "2026-07-15 07:00:00+00", n_rows_in_file: 24, expected_hours: 24}
+          - {file_name: live_short.csv, node: TH_SP15_GEN-APND, target_date: 2026-07-20, is_reissue_file: false, issued_at_utc: "2026-07-19 16:55:00+00", model_gen: fcst@2026-07-06+wf, ts_utc: "2026-07-20 07:00:00+00", n_rows_in_file: 23, expected_hours: 24}
+          - {file_name: dst_pdt.csv, node: TH_SP15_GEN-APND, target_date: 2026-11-01, is_reissue_file: false, issued_at_utc: "2026-10-31 17:30:00+00", model_gen: fcst@2026-07-06+wf, ts_utc: "2026-11-01 07:00:00+00", n_rows_in_file: 25, expected_hours: 25}
+          - {file_name: dst_pst.csv, node: TH_SP15_GEN-APND, target_date: 2026-11-02, is_reissue_file: false, issued_at_utc: "2026-11-01 17:30:00+00", model_gen: fcst@2026-07-06+wf, ts_utc: "2026-11-02 08:00:00+00", n_rows_in_file: 24, expected_hours: 24}
+    expect:
+      rows:
+        - {file_name: legacy.csv, bid_deadline_utc: "2026-07-03 17:00:00+00", issue_status: untagged, horizon_days: null, is_complete: true, is_position_eligible: false}
+        - {file_name: late_evening.csv, bid_deadline_utc: "2026-07-05 17:00:00+00", issue_status: late, horizon_days: 1, is_complete: true, is_position_eligible: false}
+        - {file_name: live_0955.csv, bid_deadline_utc: "2026-07-06 17:00:00+00", issue_status: live, horizon_days: 1, is_complete: true, is_position_eligible: true}
+        - {file_name: late_1001.csv, bid_deadline_utc: "2026-07-07 17:00:00+00", issue_status: late, horizon_days: 1, is_complete: true, is_position_eligible: false}
+        - {file_name: reissue.csv, bid_deadline_utc: "2026-07-12 17:00:00+00", issue_status: reissue_file, horizon_days: 1, is_complete: true, is_position_eligible: false}
+        - {file_name: live_k2.csv, bid_deadline_utc: "2026-07-14 17:00:00+00", issue_status: live, horizon_days: 2, is_complete: true, is_position_eligible: false}
+        - {file_name: live_short.csv, bid_deadline_utc: "2026-07-19 17:00:00+00", issue_status: live, horizon_days: 1, is_complete: false, is_position_eligible: false}
+        - {file_name: dst_pdt.csv, bid_deadline_utc: "2026-10-31 17:00:00+00", issue_status: late, horizon_days: 1, is_complete: true, is_position_eligible: false}
+        - {file_name: dst_pst.csv, bid_deadline_utc: "2026-11-01 18:00:00+00", issue_status: live, horizon_days: 1, is_complete: true, is_position_eligible: true}
+
+  - name: int_forecasts__naive_baselines__repeated_hour_takes_the_later_instant
+    description: >
+      On the fall-back day Pacific clock hour 1 happens at 08:00Z and 09:00Z; the lookup for
+      the next day's hour 1 (and a week later) returns the 09:00Z price. The day after
+      spring-forward asks for hour 2 of a day that has no hour 2 and gets null.
+    model: int_forecasts__naive_baselines
+    given:
+      - input: ref('fct_dam_prices_hourly')
+        rows:
+          - {node: TH_SP15_GEN-APND, ts_utc: "2025-11-02 08:00:00+00", opr_date: 2025-11-02, he_pt: 2, lmp_usd_mwh: 20.0}
+          - {node: TH_SP15_GEN-APND, ts_utc: "2025-11-02 09:00:00+00", opr_date: 2025-11-02, he_pt: 2, lmp_usd_mwh: 30.0}
+          - {node: TH_SP15_GEN-APND, ts_utc: "2025-11-03 09:00:00+00", opr_date: 2025-11-03, he_pt: 2, lmp_usd_mwh: 50.0}
+          - {node: TH_SP15_GEN-APND, ts_utc: "2025-11-09 09:00:00+00", opr_date: 2025-11-09, he_pt: 2, lmp_usd_mwh: 70.0}
+          - {node: TH_SP15_GEN-APND, ts_utc: "2026-03-08 09:00:00+00", opr_date: 2026-03-08, he_pt: 2, lmp_usd_mwh: 80.0}
+          - {node: TH_SP15_GEN-APND, ts_utc: "2026-03-08 10:00:00+00", opr_date: 2026-03-08, he_pt: 4, lmp_usd_mwh: 90.0}
+          - {node: TH_SP15_GEN-APND, ts_utc: "2026-03-09 09:00:00+00", opr_date: 2026-03-09, he_pt: 3, lmp_usd_mwh: 95.0}
+          - {node: TH_SP15_GEN-APND, ts_utc: "2026-03-09 10:00:00+00", opr_date: 2026-03-09, he_pt: 4, lmp_usd_mwh: 100.0}
+    expect:
+      format: csv
+      rows: |
+        node,ts_utc,horizon_days,naive_recent_usd_mwh,naive_weekly_usd_mwh
+        TH_SP15_GEN-APND,2025-11-02 08:00:00+00,1,,
+        TH_SP15_GEN-APND,2025-11-02 08:00:00+00,2,,
+        TH_SP15_GEN-APND,2025-11-02 08:00:00+00,3,,
+        TH_SP15_GEN-APND,2025-11-02 08:00:00+00,4,,
+        TH_SP15_GEN-APND,2025-11-02 08:00:00+00,5,,
+        TH_SP15_GEN-APND,2025-11-02 08:00:00+00,6,,
+        TH_SP15_GEN-APND,2025-11-02 08:00:00+00,7,,
+        TH_SP15_GEN-APND,2025-11-02 09:00:00+00,1,,
+        TH_SP15_GEN-APND,2025-11-02 09:00:00+00,2,,
+        TH_SP15_GEN-APND,2025-11-02 09:00:00+00,3,,
+        TH_SP15_GEN-APND,2025-11-02 09:00:00+00,4,,
+        TH_SP15_GEN-APND,2025-11-02 09:00:00+00,5,,
+        TH_SP15_GEN-APND,2025-11-02 09:00:00+00,6,,
+        TH_SP15_GEN-APND,2025-11-02 09:00:00+00,7,,
+        TH_SP15_GEN-APND,2025-11-03 09:00:00+00,1,30.0,
+        TH_SP15_GEN-APND,2025-11-03 09:00:00+00,2,,
+        TH_SP15_GEN-APND,2025-11-03 09:00:00+00,3,,
+        TH_SP15_GEN-APND,2025-11-03 09:00:00+00,4,,
+        TH_SP15_GEN-APND,2025-11-03 09:00:00+00,5,,
+        TH_SP15_GEN-APND,2025-11-03 09:00:00+00,6,,
+        TH_SP15_GEN-APND,2025-11-03 09:00:00+00,7,,
+        TH_SP15_GEN-APND,2025-11-09 09:00:00+00,1,,30.0
+        TH_SP15_GEN-APND,2025-11-09 09:00:00+00,2,,30.0
+        TH_SP15_GEN-APND,2025-11-09 09:00:00+00,3,,30.0
+        TH_SP15_GEN-APND,2025-11-09 09:00:00+00,4,,30.0
+        TH_SP15_GEN-APND,2025-11-09 09:00:00+00,5,,30.0
+        TH_SP15_GEN-APND,2025-11-09 09:00:00+00,6,50.0,30.0
+        TH_SP15_GEN-APND,2025-11-09 09:00:00+00,7,30.0,30.0
+        TH_SP15_GEN-APND,2026-03-08 09:00:00+00,1,,
+        TH_SP15_GEN-APND,2026-03-08 09:00:00+00,2,,
+        TH_SP15_GEN-APND,2026-03-08 09:00:00+00,3,,
+        TH_SP15_GEN-APND,2026-03-08 09:00:00+00,4,,
+        TH_SP15_GEN-APND,2026-03-08 09:00:00+00,5,,
+        TH_SP15_GEN-APND,2026-03-08 09:00:00+00,6,,
+        TH_SP15_GEN-APND,2026-03-08 09:00:00+00,7,,
+        TH_SP15_GEN-APND,2026-03-08 10:00:00+00,1,,
+        TH_SP15_GEN-APND,2026-03-08 10:00:00+00,2,,
+        TH_SP15_GEN-APND,2026-03-08 10:00:00+00,3,,
+        TH_SP15_GEN-APND,2026-03-08 10:00:00+00,4,,
+        TH_SP15_GEN-APND,2026-03-08 10:00:00+00,5,,
+        TH_SP15_GEN-APND,2026-03-08 10:00:00+00,6,,
+        TH_SP15_GEN-APND,2026-03-08 10:00:00+00,7,,
+        TH_SP15_GEN-APND,2026-03-09 09:00:00+00,1,,
+        TH_SP15_GEN-APND,2026-03-09 09:00:00+00,2,,
+        TH_SP15_GEN-APND,2026-03-09 09:00:00+00,3,,
+        TH_SP15_GEN-APND,2026-03-09 09:00:00+00,4,,
+        TH_SP15_GEN-APND,2026-03-09 09:00:00+00,5,,
+        TH_SP15_GEN-APND,2026-03-09 09:00:00+00,6,,
+        TH_SP15_GEN-APND,2026-03-09 09:00:00+00,7,,
+        TH_SP15_GEN-APND,2026-03-09 10:00:00+00,1,90.0,
+        TH_SP15_GEN-APND,2026-03-09 10:00:00+00,2,,
+        TH_SP15_GEN-APND,2026-03-09 10:00:00+00,3,,
+        TH_SP15_GEN-APND,2026-03-09 10:00:00+00,4,,
+        TH_SP15_GEN-APND,2026-03-09 10:00:00+00,5,,
+        TH_SP15_GEN-APND,2026-03-09 10:00:00+00,6,,
+        TH_SP15_GEN-APND,2026-03-09 10:00:00+00,7,,
