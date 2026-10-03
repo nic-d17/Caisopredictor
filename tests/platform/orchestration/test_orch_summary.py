@@ -27,6 +27,15 @@ def _warehouse(path):
         "('N', '2026-09-01 02:00:00+00', 32.0, null, 'missing')"
     )
     con.execute(
+        "create table marts.fct_fmm_prices_15min (node varchar, interval_start_utc timestamptz, "
+        "price_status varchar)"
+    )
+    con.execute(
+        "insert into marts.fct_fmm_prices_15min values "
+        "('N', '2026-09-01 00:00:00+00', 'final'), ('N', '2026-09-01 00:15:00+00', 'final'), "
+        "('N', '2026-09-02 05:45:00+00', 'provisional')"
+    )
+    con.execute(
         "create table marts.fct_pnl_daily (opr_date date, book varchar, strategy_id varchar, "
         "asset_id varchar, forecast_source varchar, is_book_of_record boolean, "
         "settlement_status varchar, n_unsettled_lines integer, market_revenue_usd double, "
@@ -58,8 +67,9 @@ def test_markdown_reports_data_through_the_last_14_book_of_record_dates_and_warn
         check_rows=[summary.check_row("gas", ["3 missing hourly stamp(s)"])],
         warnings=["optional source(s) failed: ['resource_wx_wind']"],
     )
-    assert "| day-ahead LMP (`da_lmp_usd_mwh`) | 2026-09-01 02:00 UTC |" in text
-    assert "| real-time FMM (`rt_fmm_lmp_usd_mwh`) | 2026-09-01 01:00 UTC | 1 | 1 | 1 |" in text
+    assert "(`fct_prices_hourly.da_lmp_usd_mwh`) | 2026-09-01 02:00 UTC | | | |" in text
+    assert "(`rt_fmm_lmp_usd_mwh`) | 2026-09-01 01:00 UTC | 1 | 1 | 1 |" in text
+    assert "(`fct_fmm_prices_15min`) | 2026-09-02 05:45 UTC | 2 | 1 | |" in text
     assert text.count("band_fade_k100") == 14 and "band_fade_k050" not in text
     assert "| 2026-08-16 | trading | band_fade_k100 | virtual | live | pending | 0 | null |" in text
     assert "| 2026-08-02 |" not in text  # the fifteenth date back

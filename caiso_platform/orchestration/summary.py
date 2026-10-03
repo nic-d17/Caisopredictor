@@ -25,6 +25,8 @@ PNL_DAYS = 14  # operating dates of fct_pnl_daily the markdown lists
 INGEST_SUMMARY = "ingest_summary.json"
 PNL_SUMMARY = "pnl_summary.md"
 
+# The hourly mart sits on the day-ahead spine, so its real-time reach ends with the day-ahead
+# cache; the fifteen-minute store shows how far the ingest itself has come.
 DATA_THROUGH_SQL = """
 select
     max(ts_utc) filter (where da_lmp_usd_mwh is not null)     as da_through,
@@ -33,6 +35,14 @@ select
     count(*) filter (where rt_price_status = 'provisional')   as rt_provisional_hours,
     count(*) filter (where rt_price_status = 'missing')       as rt_missing_hours
 from marts.fct_prices_hourly
+"""
+
+FMM_THROUGH_SQL = """
+select
+    max(interval_start_utc)                                   as fmm_through,
+    count(*) filter (where price_status = 'final')            as fmm_final_intervals,
+    count(*) filter (where price_status = 'provisional')      as fmm_provisional_intervals
+from marts.fct_fmm_prices_15min
 """
 
 PNL_SQL = f"""
@@ -138,6 +148,12 @@ def _query(ctx: BuildContext) -> tuple[dict | None, list[dict], list[str]]:
         except duckdb.Error as exc:
             warnings.append(f"warn: fct_prices_hourly not readable: {exc}")
         try:
+            cur = con.execute(FMM_THROUGH_SQL)
+            fmm = dict(zip([d[0] for d in cur.description], cur.fetchone(), strict=True))
+            through = {**(through or {}), **fmm}
+        except duckdb.Error as exc:
+            warnings.append(f"warn: fct_fmm_prices_15min not readable: {exc}")
+        try:
             cur = con.execute(PNL_SQL)
             names = [d[0] for d in cur.description]
             pnl = [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
@@ -183,17 +199,27 @@ def pnl_summary_markdown(
 
     lines = [f"# {title}", "", f"Generated {_stamp(now)}.", ""]
     lines += ["## Data through", ""]
-    if through is None:
+    if not through:
         lines.append("No price mart to read.")
     else:
         lines += [
-            "| price source | last priced hour (UTC) | hours final | provisional | missing |",
+            "| price source | last priced interval (UTC) | final | provisional | missing |",
             "|---|---|---|---|---|",
-            f"| day-ahead LMP (`da_lmp_usd_mwh`) | {_stamp(through['da_through'])} | | | |",
-            f"| real-time FMM (`rt_fmm_lmp_usd_mwh`) | {_stamp(through['rt_through'])} | "
-            f"{through['rt_final_hours']:,} | {through['rt_provisional_hours']:,} | "
-            f"{through['rt_missing_hours']:,} |",
         ]
+        if "da_through" in through:
+            lines += [
+                f"| day-ahead LMP, hourly (`fct_prices_hourly.da_lmp_usd_mwh`) | "
+                f"{_stamp(through['da_through'])} | | | |",
+                f"| real-time FMM on the day-ahead hours (`rt_fmm_lmp_usd_mwh`) | "
+                f"{_stamp(through['rt_through'])} | {through['rt_final_hours']:,} | "
+                f"{through['rt_provisional_hours']:,} | {through['rt_missing_hours']:,} |",
+            ]
+        if "fmm_through" in through:
+            lines.append(
+                f"| real-time FMM, fifteen-minute store (`fct_fmm_prices_15min`) | "
+                f"{_stamp(through['fmm_through'])} | {through['fmm_final_intervals']:,} | "
+                f"{through['fmm_provisional_intervals']:,} | |"
+            )
     lines += ["", f"## Daily PnL, book-of-record strategies, last {PNL_DAYS} operating dates", ""]
     if not pnl:
         lines.append("No book-of-record rows in `fct_pnl_daily`.")

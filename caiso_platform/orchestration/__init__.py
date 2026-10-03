@@ -17,15 +17,22 @@ from __future__ import annotations
 
 import os
 import tempfile
+from pathlib import Path
 
 
 def _isolate_prefect() -> None:
-    if "PREFECT_HOME" in os.environ or "PREFECT_API_URL" in os.environ:
-        return
-    if os.environ.get("CAISO_PLATFORM_USE_PREFECT_PROFILE") == "1":
-        return
-    os.environ["PREFECT_HOME"] = tempfile.mkdtemp(prefix="caiso-prefect-")
-    os.environ.pop("PREFECT_API_KEY", None)
+    home = os.environ.get("PREFECT_HOME")
+    if (
+        home is None
+        and "PREFECT_API_URL" not in os.environ
+        and os.environ.get("CAISO_PLATFORM_USE_PREFECT_PROFILE") != "1"
+    ):
+        home = os.environ["PREFECT_HOME"] = tempfile.mkdtemp(prefix="caiso-prefect-")
+        os.environ.pop("PREFECT_API_KEY", None)
+    if home:
+        # Prefect creates only the leaf of PREFECT_HOME. The Makefile's private home lives
+        # under lake/derived/, which a clean clone does not have until the first build.
+        Path(home).mkdir(parents=True, exist_ok=True)
 
 
 _isolate_prefect()
