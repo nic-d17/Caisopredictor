@@ -32,13 +32,14 @@ def test_repository_candidate_is_a_pure_move_of_the_reference():
     assert run.stdout.startswith("OK: 55 functions, 35 constants, 1 statement, "), run.stdout
 
 
-def test_self_test_gives_ok_then_four_fails():
+def test_self_test_gives_ok_then_a_fail_per_mutation():
     run = _run("--self-test")
     assert run.returncode == 0, run.stdout + run.stderr
     verdicts = [
         line.split(" -> ")[1].split()[0] for line in run.stdout.splitlines() if " -> " in line
     ]
-    assert verdicts == ["OK", "FAIL", "FAIL", "FAIL", "FAIL"]
+    assert verdicts == ["OK"] + ["FAIL"] * len(proof_verify._mutations())
+    assert len(verdicts) == 8
 
 
 @pytest.fixture
