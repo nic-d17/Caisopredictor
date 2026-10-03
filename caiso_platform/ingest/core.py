@@ -151,6 +151,20 @@ def _known_gap_dates(node_dir: Path, node: str) -> set[date]:
     return {date.fromisoformat(d) for d in gaps.loc[gaps["node"] == node, "utc_date"]}
 
 
+def _prune_known_gaps(node_dir: Path, node: str, counts: dict[date, int]) -> set[date]:
+    """Drop the known gaps of this node that the file now holds complete; returns the rest."""
+    gaps = _read_known_gaps(node_dir)
+    if gaps.empty:
+        return set()
+    filled = gaps["node"].eq(node) & gaps["utc_date"].map(
+        lambda d: counts.get(date.fromisoformat(d), 0) == ROWS_PER_DAY["15min"]
+    )
+    if filled.any():
+        atomic_write_csv(gaps[~filled].reset_index(drop=True), _known_gaps_path(node_dir))
+    kept = gaps[~filled]
+    return {date.fromisoformat(d) for d in kept.loc[kept["node"] == node, "utc_date"]}
+
+
 def _record_known_gap(node_dir: Path, node: str, day: date, n: int, now: datetime) -> None:
     row = pd.DataFrame(
         {
@@ -386,6 +400,24 @@ class _Run:
         return _read_table(self.spec, self.staged)
 
 
+def _ordered(
+    spec: SourceSpec, windows: list[tuple[date, date]], table: pd.DataFrame | None
+) -> list[tuple[date, date, bool]]:
+    """The order chunks are fetched in, as (a, b, forward). FMM history is fetched newest first
+    so the chunks that matter most land first and progress persists; but a chunk that touches or
+    follows the file's last day is fetched oldest first, so the file grows contiguously at its
+    tail and the audit's trailing-window rule never sees a hole the run itself opened. Other
+    sources go oldest first throughout."""
+    if spec.host != "oasis":
+        return [(a, b, True) for a, b in windows]
+    tail = None
+    if table is not None and not table.empty:
+        tail = _utc_dates(_parse_ts(table[spec.time_column])).max()
+    later = sorted(w for w in windows if tail is not None and w[1] > tail)
+    earlier = sorted((w for w in windows if tail is None or w[1] <= tail), reverse=True)
+    return [(a, b, True) for a, b in later] + [(a, b, False) for a, b in earlier]
+
+
 def _halve(size: int, a: date, b: date) -> int:
     """The next chunk size after [a, b) failed or came back short: half the current size
     (25, 12, 6, 3, 1), and never more than half of the failed chunk, so the retry always splits
@@ -409,9 +441,7 @@ def _window_ingest(
     before_table = _read_table(spec, run.published)
     rows_before = 0 if before_table is None else len(before_table)
     size = spec.chunk_days
-    newest_first = spec.host == "oasis"
-    windows = chunk_windows(start, end, size)
-    pending: deque[tuple[date, date]] = deque(reversed(windows) if newest_first else windows)
+    pending = deque(_ordered(spec, chunk_windows(start, end, size), before_table))
     attempts: dict[tuple[date, date], int] = {}
     groups = _expected_groups(spec, run.ctx)
     known = _known_gap_dates(run.staged, run.ctx.node) if spec.partition == "year" else set()
@@ -419,10 +449,10 @@ def _window_ingest(
     ok = True
 
     while pending:
-        a, b = pending.popleft()
+        a, b, forward = pending.popleft()
         if (b - a).days > size:
-            parts = chunk_windows(a, b, size)
-            pending.extendleft(parts if newest_first else reversed(parts))
+            parts = [(x, y, forward) for x, y in chunk_windows(a, b, size)]
+            pending.extendleft(reversed(parts) if forward else parts)
             continue
         if mode == "missing" and _chunk_is_complete(spec, a, b, run.today, counts, groups, known):
             continue
@@ -438,16 +468,18 @@ def _window_ingest(
             if (b - a).days > 1:
                 size = _halve(size, a, b)
                 _log(f"{spec.name}: chunk size now {size} d, retrying {a}..{b}")
-                pending.appendleft((a, b))
+                pending.appendleft((a, b, forward))
                 continue
             if _is_no_data(exc) and spec.partition == "year":
                 _record_known_gap(run.staged, run.ctx.node, a, 0, run.now)
+                if promote:
+                    run.promote()
                 run.problems.append(
                     f"warn: no data for {a} (OASIS retention edge); older chunks not requested"
                 )
                 break
             if attempts[(a, b)] < 2:
-                pending.appendleft((a, b))
+                pending.appendleft((a, b, forward))
                 continue
             run.problems.append(f"{label}: {exc}")
             ok = False
@@ -460,10 +492,10 @@ def _window_ingest(
         if short and (b - a).days > 1:
             size = _halve(size, a, b)
             _log(f"{spec.name}: short chunk, size now {size} d, retrying {a}..{b}")
-            pending.appendleft((a, b))
+            pending.appendleft((a, b, forward))
             continue
         if short and attempts[(a, b)] < 2:
-            pending.appendleft((a, b))
+            pending.appendleft((a, b, forward))
             continue
         run.land_quarantine(quarantined)
         n_total = len(rows) + len(quarantined)
@@ -475,9 +507,12 @@ def _window_ingest(
             break
         if len(quarantined):
             run.problems.append(f"warn: quarantined n={len(quarantined)} ({label})")
-        if short and spec.partition == "year":
+        if spec.partition == "year" and (short or len(quarantined)):
+            # A complete day the file will hold short, because OASIS returned it short after
+            # the retry or because intervals were quarantined, is recorded so that `missing`
+            # mode stops asking for it; a refetch that completes the day removes the record.
             for day in _complete_days(a, b, run.today):
-                n = run.observed_in_complete_days(day, day + timedelta(days=1), rows, quarantined)
+                n = run.observed_in_complete_days(day, day + timedelta(days=1), rows)
                 if n < ROWS_PER_DAY[spec.step]:
                     _record_known_gap(run.staged, run.ctx.node, day, n, run.now)
                     known.add(day)
@@ -486,6 +521,9 @@ def _window_ingest(
             run.problems.append(f"warn: short {label}: {observed} of {expected} expected rows")
         try:
             stats = run.upsert(rows, mode)
+            counts = _day_counts(spec, run.table())
+            if spec.partition == "year":
+                known = _prune_known_gaps(run.staged, run.ctx.node, counts.get((), {}))
             problems = run.audit()
         except Exception as exc:  # noqa: BLE001 - reported, never raised past the published files
             run.problems.append(f"{label}: {exc}")
@@ -501,7 +539,6 @@ def _window_ingest(
             run.promote()
         run.added += stats.rows_added
         run.changed += stats.rows_changed
-        counts = _day_counts(spec, run.table())
 
     final = run.table() if (promote is False and ok) else _read_table(spec, run.published)
     return _result(run, mode, start, end, rows_before, final, ok)
