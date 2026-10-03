@@ -109,8 +109,9 @@ priced hour for every hour of the day (the day-ahead cache's first and last Paci
 partial, and a part-day is never a settled supply day). `fct_pnl_daily` is the spine
 left-joined to the ledger: a day on which the LP sat idle, no bid cleared or every daylight
 hour was curtailed is a row with zero energy, zero dollars and `n_lines = 0`, which is what
-keeps per-day figures honest (the perfect-foresight battery is idle on about seven days a
-year). Dollars are null, never a partial sum, while any line is unsettled or any position hour
+keeps per-day figures honest (the perfect-foresight battery is idle on seven days of the price
+history to date, five of them in 2025 and none in 2023 or 2024; the naive baselines on seven
+each). Dollars are null, never a partial sum, while any line is unsettled or any position hour
 lacks its price. The newest live issue is a pending position-day every morning; every
 evaluation window ends before it, so published figures do not move between a morning and an
 evening state of the data.

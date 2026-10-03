@@ -2,7 +2,7 @@
 -- the day produced a ledger line. The ledger omits lines with zero energy, so without this
 -- spine a day on which the LP sat idle, no bid cleared or every daylight hour was curtailed
 -- would vanish from the daily table and from every per-day figure (the perfect-foresight
--- battery is idle on about seven days a year).
+-- battery is idle on seven days of the price history to date, five of them in 2025).
 --
 -- Storage: every row of the dispatch control table. Trading: every distinct bid day of a
 -- strategy and source. Supply: every Pacific day on which a portfolio resource has a priced
