@@ -283,12 +283,24 @@ def refetch_start(
     return max(start, spec.default_start) if spec.default_start else start
 
 
-def _is_no_data(exc: Exception) -> bool:
-    """OASIS answers a range outside its retention window with an error document (ERR_CODE
-    1000, "No data returned for the specified selection"); the request function retries it and
-    raises with the document's head in the message."""
+def _is_error_document(exc: Exception) -> bool:
+    """Whether a request failed on an XML error document, whatever its code. The request
+    function raises with the document's first 400 bytes, which end inside the disclaimer before
+    `ERR_CODE`, so ERR 1000 ("No data returned for the specified selection": the range is before
+    the retention edge) reads the same as a timeout or a system error. Only the position of the
+    chunk tells them apart (`_at_retention_edge`)."""
     text = str(exc)
-    return "No data returned" in text or "error document" in text
+    return "error document" in text or "No data returned" in text
+
+
+def _at_retention_edge(a: date, b: date, forward: bool, start: date, held: dict[date, int]) -> bool:
+    """Whether an error document for the one-day chunk [a, b) is read as the retention edge:
+    the walk is backward, the day is the requested start, and nothing the file holds (the
+    published rows plus what this run landed) is older than b. Any other position is an outage:
+    a forward chunk is newer than the file, a day inside the file's range was published once,
+    and a day inside the requested range that is not its start has older days still to walk.
+    An outage at exactly the edge position is indistinguishable by position."""
+    return not forward and a == start and (not held or b <= min(held))
 
 
 class _Run:
@@ -471,18 +483,27 @@ def _window_ingest(
                 _log(f"{spec.name}: chunk size now {size} d, retrying {a}..{b}")
                 pending.appendleft((a, b, forward))
                 continue
-            if _is_no_data(exc) and spec.partition == "year":
+            error_document = _is_error_document(exc)
+            if (
+                error_document
+                and spec.partition == "year"
+                and _at_retention_edge(a, b, forward, start, counts.get((), {}))
+            ):
                 _record_known_gap(run.staged, run.ctx.node, a, 0, run.now)
                 if promote:
                     run.promote()
                 run.problems.append(
-                    f"warn: no data for {a} (OASIS retention edge); older chunks not requested"
+                    f"warn: no data for {a}: OASIS error document at the requested start "
+                    "(retention edge or outage); recorded as a known gap"
                 )
                 break
             if attempts[(a, b)] < 2:
                 pending.appendleft((a, b, forward))
                 continue
-            run.problems.append(f"{label}: {exc}")
+            hint = ""
+            if error_document and not forward:
+                hint = " (retention edge or outage; a backfill ends at the edge at its start only)"
+            run.problems.append(f"{label}: {exc}{hint}")
             ok = False
             break
 

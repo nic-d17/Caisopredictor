@@ -207,15 +207,92 @@ def test_stage_is_cleaned_after_a_run(tmp_lake_ctx, oasis):
     assert not list((tmp_lake_ctx.derived_dir / "_stage").iterdir())
 
 
-def test_retention_edge_records_the_day_and_stops(tmp_lake_ctx, oasis):
+ERROR_DOCUMENT = (
+    "OASIS request failed after retries: OASIS returned an error document: "
+    '<?xml version="1.0" encoding="UTF-8"?> ... <m:DISCLAIMER>The contents of these pages'
+)  # the request function exposes only the document's head, before ERR_CODE
+
+
+def days_held(ctx, year: str) -> list[str]:
+    table = pd.read_csv(node_dir(ctx) / f"{year}.csv", dtype=str)
+    return sorted(set(table["ts_utc"].str[:10]))
+
+
+def test_retention_edge_at_the_requested_start_records_the_day_and_stops(tmp_lake_ctx, oasis):
+    # Every day up to 2025-12-10 is before the edge: the one-day chunk that fails after the
+    # halving is the requested start, with nothing older held, so it is read as the edge.
     oasis.fail_days = {d for d in (date(2025, 12, 1) + timedelta(days=i) for i in range(10))}
-    oasis.fail_message = "OASIS request failed after retries: OASIS returned an error document: ..."
-    result = run(tmp_lake_ctx, oasis, date(2025, 12, 1), date(2025, 12, 20))
+    oasis.fail_message = ERROR_DOCUMENT
+    result = run(tmp_lake_ctx, oasis, date(2025, 12, 10), date(2025, 12, 20))
     assert result.ok
     assert [p for p in result.problems if not p.startswith("warn: stale")] == [
-        "warn: no data for 2025-12-10 (OASIS retention edge); older chunks not requested"
+        "warn: no data for 2025-12-10: OASIS error document at the requested start "
+        "(retention edge or outage); recorded as a known gap"
     ]
     gaps = pd.read_csv(tmp_lake_ctx.lake_raw_dir / "fmm_lmp" / "known_gaps.csv", dtype=str)
     assert gaps["utc_date"].tolist() == ["2025-12-10"] and gaps["n_intervals"].tolist() == ["0"]
-    table = pd.read_csv(node_dir(tmp_lake_ctx) / "2025.csv", dtype=str)
-    assert sorted(set(table["ts_utc"].str[:10]))[0] == "2025-12-11"
+    assert days_held(tmp_lake_ctx, "2025")[0] == "2025-12-11"
+    oasis.calls.clear()
+    again = run(tmp_lake_ctx, oasis, date(2025, 12, 10), date(2025, 12, 20))
+    assert again.ok and again.requests == 0  # the edge day is a known gap, the rest complete
+
+
+def test_error_document_inside_the_requested_range_fails_the_run_and_records_nothing(
+    tmp_lake_ctx, oasis
+):
+    # The same edge, but the request starts earlier: the failing day 2025-12-10 is not the
+    # requested start, so by position it may as well be an outage. The run fails naming the
+    # chunk, keeps the newer days it landed, and records no gap.
+    oasis.fail_days = {d for d in (date(2025, 12, 1) + timedelta(days=i) for i in range(10))}
+    oasis.fail_message = ERROR_DOCUMENT
+    result = run(tmp_lake_ctx, oasis, date(2025, 12, 1), date(2025, 12, 20))
+    assert not result.ok
+    [problem] = [p for p in result.problems if core.is_error(p)]
+    assert problem.startswith("chunk 2025-12-10..2025-12-11: OASIS request failed")
+    assert problem.endswith(
+        "(retention edge or outage; a backfill ends at the edge at its start only)"
+    )
+    assert oasis.calls.count((date(2025, 12, 10), date(2025, 12, 11))) == 2  # retried once
+    assert not (tmp_lake_ctx.lake_raw_dir / "fmm_lmp" / "known_gaps.csv").exists()
+    assert days_held(tmp_lake_ctx, "2025") == [f"2025-12-{d}" for d in range(11, 20)]
+
+
+def test_error_documents_on_a_forward_refetch_fail_the_run_and_leave_known_gaps_untouched(
+    tmp_lake_ctx, oasis
+):
+    # The daily refresh on a complete file meets an OASIS outage: every answer is an error
+    # document (1003 timed out, 1010 system error, ... read the same as 1000 through the
+    # request function). A forward chunk is never the retention edge: the run fails, writes
+    # nothing and fabricates no gap.
+    run(tmp_lake_ctx, oasis, date(2026, 1, 1))
+    before = {p.name: p.read_bytes() for p in node_dir(tmp_lake_ctx).iterdir()}
+    oasis.now = at(date(2026, 1, 21))
+    oasis.fail_days = {date(2026, 1, 1) + timedelta(days=i) for i in range(40)}
+    oasis.fail_message = ERROR_DOCUMENT
+    oasis.calls.clear()
+    result = run(tmp_lake_ctx, oasis, mode="refetch", now=oasis.now)
+    assert not result.ok and result.rows_added == 0
+    assert result.requests == 6  # 16 days halved 8, 4, 2, 1, and the one-day chunk retried
+    assert oasis.calls[-1] == (date(2026, 1, 6), date(2026, 1, 7))
+    assert [p for p in result.problems if core.is_error(p)] == [
+        f"chunk 2026-01-06..2026-01-07: {ERROR_DOCUMENT}"
+    ]
+    assert not (tmp_lake_ctx.lake_raw_dir / "fmm_lmp" / "known_gaps.csv").exists()
+    assert {p.name: p.read_bytes() for p in node_dir(tmp_lake_ctx).iterdir()} == before
+
+
+def test_an_outage_during_a_backfill_of_an_older_range_fails_and_records_nothing(
+    tmp_lake_ctx, oasis
+):
+    # A backward walk over a range older than the file during an outage: the first one-day
+    # chunk to fail is the newest day of the range, not its start, so no edge is recorded and
+    # `missing` mode asks for the whole range again once OASIS is back.
+    run(tmp_lake_ctx, oasis, date(2026, 1, 1))
+    oasis.fail_days = {date(2025, 12, 1) + timedelta(days=i) for i in range(40)}
+    oasis.fail_message = ERROR_DOCUMENT
+    oasis.calls.clear()
+    result = run(tmp_lake_ctx, oasis, date(2025, 12, 1), date(2025, 12, 20))
+    assert not result.ok and result.rows_added == 0
+    assert oasis.calls[-1] == (date(2025, 12, 19), date(2025, 12, 20))
+    assert not (tmp_lake_ctx.lake_raw_dir / "fmm_lmp" / "known_gaps.csv").exists()
+    assert not (node_dir(tmp_lake_ctx) / "2025.csv").exists()
