@@ -4,8 +4,10 @@ PY ?= python
 ARGS ?=
 
 # Local runs never use a logged-in Prefect profile: every recipe gets a private PREFECT_HOME
-# under the gitignored lake/derived/ and no API URL or key from the calling shell.
+# under the gitignored lake/derived/ and no API URL or key from the calling shell. Prefect
+# creates only the leaf of that path, so the parents are made here for a clean clone.
 export PREFECT_HOME := $(CURDIR)/lake/derived/.prefect
+$(shell mkdir -p $(PREFECT_HOME))
 unexport PREFECT_API_URL
 unexport PREFECT_API_KEY
 export PYTHONDONTWRITEBYTECODE := 1
