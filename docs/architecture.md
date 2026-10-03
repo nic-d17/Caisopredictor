@@ -274,13 +274,17 @@ met here, not by editing the production flow: production's ingest happens inside
 splitting it would change the issue path.
 
 ```mermaid
-timeline
-    title One day of the two pipelines
-    08:40 PT : serving pipeline issues the forecast for D+1 (Prefect Cloud; 09:20 retry; GitHub Actions backup)
-    10:00 PT : day-ahead bid deadline
-    about 13:00 PT : day-ahead results for D+1 published; scored by the next morning's loop
-    21:30 UTC, 14:30 PDT or 13:30 PST : platform refresh, fixed in UTC : FMM through the current UTC day, so Pacific day D-1 is complete : audit of the thirteen sources, facts, dbt build, summary
+flowchart LR
+  A["08:40 PT, day D<br/>serving pipeline issues the forecast for D+1<br/>(Prefect Cloud; 09:20 retry; GitHub Actions backup)"]
+  B["10:00 PT<br/>day-ahead bid deadline"]
+  C["about 13:00 PT<br/>day-ahead results for D+1 published;<br/>scored by the next morning's loop"]
+  D["21:30 UTC = 14:30 PDT / 13:30 PST<br/>platform refresh, fixed in UTC: FMM through the current UTC day,<br/>so Pacific day D-1 is complete (provisional for five business days);<br/>audit of the thirteen sources, facts, dbt build, summary"]
+  A --> B --> C --> D
 ```
+
+Analytics is downstream in time as well as in code: nothing the platform does runs before the
+issue, and the real-time prices it completes belong to a day whose forecast the loop has
+already scored.
 
 ### The Prefect flows
 
