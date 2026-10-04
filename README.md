@@ -74,11 +74,12 @@ rules were fixed before any real-time price was joined ([`docs/pnl.md`](docs/pnl
 `oos_pristine`'s: the selection result is a null, which is what a day-ahead price forecast that
 is not a spread forecast should give. Nothing is annualised or scaled by MW.
 
-**Supply.** Hub-priced, day-ahead-settled simulated plants on full calendar years only. The rows
-are the book of record, `curtail_negative`, which delivers unless the day-ahead price is negative
-(`must_run`, which delivers at any price, is on `docs/results.md`). The shape value factor belongs
-to the resource's shape (the same for both strategies); the realized price per potential MWh is
-the strategy's figure, next to the flat day-ahead price.
+**Supply.** Hub-priced, day-ahead-settled simulated plants on full calendar years only. The shape
+value factor belongs to the resource's shape (the same for both strategies) and sits next to the
+SP15 fleet forecast's over the same hours, a check on the simulated shape. The realized price per
+potential MWh, next to the flat day-ahead price, and the revenue are the book of record's,
+`curtail_negative`, which delivers unless the day-ahead price is negative (`must_run`, which
+delivers at any price, is on `docs/results.md`).
 
 **Forecast skill.** The live rows rest on 16 forecasts, the ones production issued before the
 deadline for delivery days 2026-07-07, 2026-07-08, 2026-07-13, 2026-08-09, 2026-08-10 and
@@ -241,12 +242,13 @@ It simulates the plant from the committed weather (DNI/DHI and HRRR 80 m wind, S
 builds the supply reports into its own DuckDB file, and prints one row per strategy and calendar
 year (capacity factor, flat and capture price, the shape value factor and its realized form,
 curtailed and negative-price shares, revenue and revenue per MW-year, partial years flagged) plus
-the shape-validation row per full year (correlation with the SP15 fleet forecast). The supply
-headlines in the results block are the Mojave 2025 `curtail_negative` row of
-`rpt_supply_resource_yearly`, the model this command builds ad hoc and `make warehouse` builds
-for `make report` to publish; the realized price per potential MWh is that row's
-`realized_price_usd_per_potential_mwh`, the realized value factor times the flat price in the
-printout. [`docs/simulator.md`](docs/simulator.md).
+the shape-validation row per full year (correlations and value factor next to the SP15 fleet
+forecast's). The supply headlines in the results block are Mojave's 2025 rows of the two models
+this command builds ad hoc and `make warehouse` builds for `make report` to publish: the shape
+value factor from `rpt_supply_shape_validation`, and the realized price and revenue from the
+`curtail_negative` row of `rpt_supply_resource_yearly`, where the realized price per potential
+MWh is `realized_price_usd_per_potential_mwh`, the realized value factor times the flat price in
+the printout. [`docs/simulator.md`](docs/simulator.md).
 
 ## Ingest and orchestration
 

@@ -1,7 +1,8 @@
 """The storage and trading rows of `marts.rpt_published_metrics` on real data: the PnL headline
 rows exist with a value, and a baseline exactly when the catalog names one, on both builds; a
-baseline strategy is never read against itself and the rows that are zero by construction are
-not published; an `always_supply` history row can be a headline only when its settled days cover
+baseline strategy is never read against itself and the rows that carry nothing by construction
+(zero, one, or a copy of another row) are not published; an `always_supply` history row can be a
+headline only when its settled days cover
 the window and none is provisional; the per-kW-year figure is published on full calendar years
 alone; the live delivery days the README names are the days the live rows rest on; and the
 model stays a model (under 200 lines). Every assertion is a property of the build it runs on."""
@@ -25,9 +26,15 @@ LIVE_WINDOW = "live_2026q3"
 DATE_RANGE = re.compile(r"(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})")
 PNL_SECTIONS = ("storage", "trading")
 WINDOW_COLUMNS = ["window_id", "n_days", "n_days_in_window", "first_date", "last_date"]
-# Zero by construction for a price taker that bids every hour: no selection, no hour pattern of
-# its own, no demand side.
-ALWAYS_SUPPLY_UNPUBLISHED = ("selection", "t_stat_selection", "hour_shape", "demand_hours")
+# By construction for a price taker that bids every hour: no selection, no hour pattern of its
+# own, no demand side, and a flat premium equal to its gross PnL.
+ALWAYS_SUPPLY_UNPUBLISHED = (
+    "selection",
+    "t_stat_selection",
+    "hour_shape",
+    "demand_hours",
+    "premium_flat",
+)
 
 
 def _metrics(build, where: str):
@@ -131,10 +138,14 @@ def test_a_baseline_strategy_is_not_read_against_itself(request, fixture):
     ids = set(rows["metric_id"])
     assert not any(".naive_recent." in i and i.endswith(".value_vs_naive_recent") for i in ids)
     assert any(".model_p50." in i and i.endswith(".value_vs_naive_recent") for i in ids)
+    # the perfect-foresight schedule captures all of itself on every window
+    assert not any(".perfect_foresight." in i and i.endswith(".capture_vs_perfect") for i in ids)
+    assert any(".model_p50." in i and i.endswith(".capture_vs_perfect") for i in ids)
     always_supply = {i for i in ids if i.startswith("trading.always_supply.")}
     assert always_supply
     assert not any(i.split(".")[-1] in ALWAYS_SUPPLY_UNPUBLISHED for i in always_supply)
     assert any(i.endswith(".mean_dart") for i in always_supply)
+    assert any(i.endswith(".gross.gross") for i in always_supply)
 
 
 @BOTH_BUILDS

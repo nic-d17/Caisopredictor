@@ -92,12 +92,11 @@ prices as (
 ),
 
 storage as (
-    -- rpt_storage_strategy_summary, key (asset_id, strategy_id, window_id): every row the
-    -- summary holds (it is windowed already: the model's rows on its source's windows, the
-    -- baselines on every window). The group key leaves the strategy out, so naive_recent's figure
-    -- on the same window and days is the model's baseline. usd_per_kw_year is null off a full
-    -- calendar year and drops out; naive_recent's value over itself is zero and is not a metric.
-    -- Storage settles on day-ahead prices: no day is provisional.
+    -- rpt_storage_strategy_summary, key (asset_id, strategy_id, window_id): every row it holds
+    -- (the model's on its source's windows, the baselines on every window). The group key leaves
+    -- the strategy out, so naive_recent's figure on the same days is the model's baseline.
+    -- usd_per_kw_year is null off a full year; a schedule against itself (naive_recent's value,
+    -- the ceiling's capture of itself) is not a metric. Day-ahead settled: nothing provisional.
     select
         'rpt_storage_strategy_summary' as source_model, strategy_id, measure,
         asset_id || '.' || strategy_id || '.' || window_id as key_path,
@@ -109,6 +108,7 @@ storage as (
         usd_per_mw_day, usd_per_kw_year, capture_vs_perfect, value_vs_naive_recent_usd))
     where value is not null
       and not (strategy_id = 'naive_recent' and measure = 'value_vs_naive_recent_usd')
+      and not (strategy_id = 'perfect_foresight' and measure = 'capture_vs_perfect')
 ),
 
 trading as (
@@ -118,8 +118,8 @@ trading as (
     -- the fee scenario: that is how naive_band_fade, settled on the same days, is the strategy
     -- baseline of the model's selection. Every measure is read from the gross scenario, fees and
     -- net PnL from both scenarios. always_supply is a price taker that bids every hour: its
-    -- selection, hour-shape term and demand side are zero by construction and are not metrics;
-    -- its premium is the window's unconditional spread, which is what it is published for.
+    -- selection, hour-shape term and demand side are zero and its flat premium is its gross PnL,
+    -- by construction; its gross PnL and mean spread are the unconditional premium it shows.
     select
         'rpt_trading_strategy_summary' as source_model, strategy_id, measure,
         strategy_id || '.' || forecast_source || '.' || window_id || '.' || fee_scenario_id
@@ -133,8 +133,8 @@ trading as (
         selection_usd, t_stat_daily_selection, mean_dart_usd_mwh, fees_usd, net_pnl_usd))
     where value is not null
       and (fee_scenario_id = 'gross' or measure in ('fees_usd', 'net_pnl_usd'))
-      and not (strategy_id = 'always_supply' and measure in (
-          'selection_usd', 't_stat_daily_selection', 'hour_shape_usd', 'n_demand_hours'))
+      and not (strategy_id = 'always_supply' and measure in ('selection_usd', 'hour_shape_usd',
+          't_stat_daily_selection', 'n_demand_hours', 'premium_flat_usd'))
 ),
 
 unpivoted as (
