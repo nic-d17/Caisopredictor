@@ -2,7 +2,7 @@
 
 Every number on this page is a row of `marts.rpt_published_metrics`. `make report` (`python -m caiso_platform report --write`) writes `docs/results.json` (twelve significant digits) and renders this page from it; `make report-check` recomputes every row from the current warehouse and compares it with the JSON under one tolerance per unit, then re-renders this page and the README block and requires them to match.
 
-Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 61 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `4e9fdd2d33c7115ae59636bffa8f102f742b0082`).
+Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 56 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `7f101ec978c14565a6d636f21cfc91bc29e038cb`).
 
 A row names the closed window it was measured on and the settled days inside it; when those days cover less than 98% of the window's calendar days the row also shows the first and last day it covers. A baseline is measured on the same days.
 

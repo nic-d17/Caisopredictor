@@ -1,8 +1,8 @@
 {
  "generated": {
-  "data_commit": "4e9fdd2d33c7115ae59636bffa8f102f742b0082",
-  "built_at_utc": "2026-10-04T07:41:04.153806+00:00",
-  "build_seconds": 60.784,
+  "data_commit": "7f101ec978c14565a6d636f21cfc91bc29e038cb",
+  "built_at_utc": "2026-10-04T08:36:22.449122+00:00",
+  "build_seconds": 55.579,
   "data_through": {
    "dam_lmp": "2026-08-28 23:00 UTC",
    "fmm_lmp": "2026-10-03 01:15 UTC",
