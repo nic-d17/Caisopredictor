@@ -10,7 +10,9 @@
 > 46% of the gap" (stale replay inputs and the weaker weekly baseline; the primary baseline is now yesterday's
 > prices); the bias-invariance corollary and the "+0.03 $/kW-yr" bundle exhibit (the per-hour
 > recentering changes the hour shape); "best OOS day MAE 2.00" (an older layer's plot); the TB4
-> trend figures; the "within 0.05 of 4.13" gate, which the current data fails on bias.
+> trend figures; the "Gate status" paragraph (`backtest` judges its two fixed gates, recentered
+> k=1 MAE within 0.05 of 4.13 and |bias| below 1, on the newest 120 delivery days, so their
+> verdicts move with the data; the page records those of July 2026).
 
 # RESULTS — CAISO DAM SP15 estimator (as of 2026-07-05)
 

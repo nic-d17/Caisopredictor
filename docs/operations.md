@@ -113,10 +113,10 @@ bash scripts/rollback_merge.sh <merge sha>
 
 The script refuses to run from any other branch, then fetches `origin/main`, merges it (a merge,
 never a rebase, so unrelated dirty files do not stop it), runs `git revert -m 1 --no-edit <sha>`
-and pushes. The fetch and merge come first because the forecast loop pushes its own commits
-every morning, which makes a plain revert and push non-fast-forward. Run it outside 08:30 to
-10:00 Pacific. A forecast that was already issued is not undone by a revert: the 09:20 run sees
-the file and skips, and the file stays in `forecasts/`.
+and pushes. The fetch and merge come first because the forecast loop pushes its own commits on
+its scheduled morning runs, which makes a plain revert and push non-fast-forward. Run it outside
+08:30 to 10:00 Pacific. A forecast that was already issued is not undone by a revert: the 09:20
+run sees the file and skips, and the file stays in `forecasts/`.
 
 ## After the first intentional change to the forecaster
 

@@ -1,6 +1,7 @@
 > **Archived, 2026-10.** Kept for history. This audit describes the design as it stood at
 > commit e9c4c3a; every line reference below is dead and the far-bundle price features it
-> traces (`lag_7d`, `roll7_mean_far`, `neg_share_30d_far`) no longer exist, replaced by the
+> traces (`lag_7d`, `roll7_mean_far`, `neg_share_30d_far`) are no longer in the far bundle
+> (`lag_7d` remains a near-bundle feature; the other two are gone), replaced there by the
 > issue-relative features of `build_issue_lag_features`. Its findings were implemented: the
 > issue-aware guard (`assert_day_ahead_safe(target, issue=...)`), the backtest truncation
 > spot-checks, the DST amendment. Two statements no longer hold as written: the near bundle is

@@ -1,11 +1,12 @@
 # Architecture
 
 The repository holds a day-ahead price forecaster scheduled in production to issue before the
-10:00 PT bid deadline, and the data platform around it: a DuckDB warehouse built by dbt from committed
-files, fact builders in Python, simulated books settled in SQL, and the reports whose numbers the
-README quotes. This page is the system and the data model; `warehouse/README.md` is the operating
-manual of the dbt project, [`pnl.md`](pnl.md) the books, [`simulator.md`](simulator.md) the
-plants, [`operations.md`](operations.md) the recurring procedures.
+10:00 PT bid deadline, and the data platform around it: a DuckDB warehouse built by dbt from
+committed files, fact builders in Python, simulated books settled in SQL, and the reports whose
+numbers the README quotes. This page is the system and the data model; `warehouse/README.md` is
+the operating manual of the dbt project, [`pnl.md`](pnl.md) the books,
+[`simulator.md`](simulator.md) the plants, [`operations.md`](operations.md) the recurring
+procedures.
 
 ## The system
 
@@ -361,7 +362,7 @@ flowchart LR
   A["08:40 PT, day D<br/>serving pipeline issues the forecast for D+1<br/>(Prefect Cloud; 09:20 retry; GitHub Actions backup)"]
   B["10:00 PT<br/>day-ahead bid deadline"]
   C["about 13:00 PT<br/>day-ahead results for D+1 published;<br/>scored by the next morning's loop"]
-  D["21:30 UTC = 14:30 PDT / 13:30 PST<br/>platform refresh, fixed in UTC: FMM through the current UTC day,<br/>so Pacific day D-1 is complete (provisional for five business days);<br/>audit of the thirteen sources, facts, dbt build, summary"]
+  D["21:30 UTC = 14:30 PDT / 13:30 PST<br/>platform refresh, fixed in UTC: FMM through the current UTC day,<br/>so Pacific day D-1 is complete (provisional until fourteen UTC days have passed);<br/>audit of the thirteen sources, facts, dbt build, summary"]
   A --> B --> C --> D
 ```
 

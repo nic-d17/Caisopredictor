@@ -157,6 +157,41 @@ def test_the_live_record_the_prose_states_is_the_one_every_live_row_rests_on(rea
     assert all(window["start_date"] <= d <= window["end_date"] for d in days)
 
 
+def test_the_readme_reading_of_the_results_holds_on_results_json(results):
+    """The paragraphs under the block read the numbers in words. Each claim is checked against
+    results.json, so a regeneration that moves a number cannot leave the prose saying the
+    opposite; the comment above each assertion is the sentence it holds."""
+    m = {r["metric_id"]: r for r in results["metrics"]}
+    battery = "storage.bess_sp15_100mw_4h."
+    capture = {
+        w: m[f"{battery}model_p50.{w}.capture_vs_perfect"]
+        for w in ("oos_selection", "oos_post_training", "oos_pristine", "oos_all", "live_2026q3")
+    }
+    # Storage: yesterday's prices capture more on every window after the training date and on
+    # the live window; the replay advantage is confined to oos_selection and oos_all.
+    ahead = {w for w, r in capture.items() if r["value"] > r["baseline_value"]}
+    assert ahead == {"oos_selection", "oos_all"}, ahead
+    # ... the perfect-foresight ceiling falls from 2024 to 2025 with the top-four-hours spread.
+    years = (2024, 2025)
+    ceiling = [m[f"{battery}perfect_foresight.cy{y}.usd_per_kw_year"]["value"] for y in years]
+    spread = [m[f"prices.cy{y}.tb4_spread"]["value"] for y in years]
+    assert ceiling[0] > ceiling[1] and spread[0] > spread[1]
+    # Trading: the flat premium, the hour-shape term and selection on oos_all sum to gross PnL;
+    # both t-statistics of daily selection are below 2.
+    replay = "trading.band_fade_k100.replay.oos_all.gross."
+    terms = sum(m[replay + k]["value"] for k in ("premium_flat", "hour_shape", "selection"))
+    assert terms == pytest.approx(m[replay + "gross"]["value"], abs=1e-6)
+    for t_stat in (replay, "trading.band_fade_k100.live.live_2026q3.gross."):
+        assert abs(m[t_stat + "t_stat_selection"]["value"]) < 2
+    # Forecast skill: the P50 beats yesterday's price at horizon 1 on the live and the pristine
+    # replay rows, and loses to it at every horizon from 2 to 7 on the pristine window.
+    for key in ("forecast.live.k1.live_2026q3.mae", "forecast.replay.k1.oos_pristine.mae"):
+        assert m[key]["value"] < m[key]["baseline_value"], key
+    for k in range(2, 8):
+        row = m[f"forecast.replay.k{k}.oos_pristine.mae"]
+        assert row["value"] > row["baseline_value"], k
+
+
 def test_prefect_setup_commands_are_present_verbatim(readme):
     scheduling = readme[readme.index("## Scheduling") :]
     for line in PREFECT_SETUP_LINES:

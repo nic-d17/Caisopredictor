@@ -19,11 +19,11 @@ dbt sources all read.
 
 **Fifteen-minute prices.** Node `TH_SP15_GEN-APND`, from 2023-08-01 00:00 UTC, one file per
 UTC year; the audit requires 96 intervals on every complete UTC day and `known_gaps.csv` lists
-the days OASIS left short. The initial fill was fetched from OASIS on 2026-10-03 in 25-day requests,
-newest year first, with a 5 s pause between requests; every row carries `fetched_at_utc`, the
-stamp of the fetch that last wrote or confirmed it, which is the price vintage the warehouse
-derives `price_status` from (`final` fourteen UTC days after the interval's date, `provisional`
-before). A refresh rewrites the current year's file and moves the stamp on the rows it touched;
+the days OASIS left short. The initial fill was fetched from OASIS on 2026-10-03 (UTC, the date of
+its fetch stamps) in 25-day requests, newest year first, with a 5 s pause between requests; every
+row carries `fetched_at_utc`, the stamp of the fetch that last wrote or confirmed it, which is the
+price vintage the warehouse derives `price_status` from (`final` fourteen UTC days after the
+interval's date, `provisional` before). A refresh rewrites the current year's file and moves the stamp on the rows it touched;
 `git log -- lake/raw/fmm_lmp` is the audit trail of every refresh. Intervals whose components do
 not close the identity `LMP = MCE + MCC + MCL + MGHG` (to 1e-4 at the published precision) are
 never written here; they are quarantined under `lake/derived/` and the day stays a known gap
@@ -35,10 +35,11 @@ one request per site and calendar year, four SP15 sites from the `weather_sites`
 `diffuse_radiation`, `temperature_2m`, `wind_speed_10m`; ECMWF IFS, the archive API), wind at
 `tehachapi` and `san_gorgonio` (`wind_speed_80m`, `wind_speed_10m`, `temperature_2m`,
 `surface_pressure`; HRRR, the historical-forecast API, the one model with a usable 80 m wind at
-the California passes). The initial fill was fetched on 2026-10-02 through the same fetchers the
-ingest runs. Values are as received: radiation is labelled at the end of its averaging hour and
-the simulator shifts it (`docs/simulator.md`). `sites.csv` carries no fetch stamp, so a refresh
-that finds nothing new leaves it byte-identical.
+the California passes). The initial fill was fetched through the same fetchers the ingest runs
+and committed on 2026-10-03 (UTC; the weather files carry no fetch stamp). Values are as
+received: radiation is labelled at the end of its averaging hour and the simulator shifts it
+(`docs/simulator.md`). Because `sites.csv` carries no stamp either, a refresh that finds nothing
+new leaves it byte-identical.
 
 Units and time conventions: `docs/architecture.md` and `docs/simulator.md`. How to refresh,
 check and commit: `docs/operations.md`.

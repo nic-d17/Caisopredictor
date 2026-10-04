@@ -45,22 +45,24 @@ and the platform refresh that advances a day is a daily batch.
 **Storage.** The battery book is where the forecast matters least: the forecast-driven schedule
 (`model_p50`, the daily LP committed on the forecast P50) captures most of what perfect foresight
 earns, but so does the same schedule run on yesterday's prices (the baseline column), and on both
-rows yesterday's prices capture more. That holds on every replay window after the training date and on the live window
-([`docs/results.md`](docs/results.md)); the forecast's replay advantage is confined to
-`oos_selection`, the window that selected the model, and to `oos_all`, which contains it.
-Day-ahead-only arbitrage for a four-hour battery rides the daily price shape, which is stable;
+rows yesterday's prices capture more. That holds on every replay window after the training date
+and on the live window ([`docs/results.md`](docs/results.md)); the forecast's replay advantage is
+confined to `oos_selection`, the window that selected the model, and to `oos_all`, which contains
+it. Day-ahead-only arbitrage for a four-hour battery rides the daily price shape, which is stable;
 the battery here commits a self-schedule on a point forecast, where a real resource bids
 economically. The dollar scale of the book (net PnL per MW-day by window and per kW-year on the
 two full calendar years, for every strategy including the perfect-foresight ceiling) is on
-`docs/results.md`.
+`docs/results.md`, where the ceiling falls from 2024 to 2025 as the mean daily spread between
+the four highest and the four lowest hours narrows.
 
 **Trading.** The virtual-bid book is a mechanism demonstration on the replay and live days the
 table shows, 1 MW paper positions at the hub before fees and uplift (`gross` in the labels is the
-scenario without fees; `docs/results.md` adds net PnL under an assumed fee haircut). The rule: every hour, 1 MW
-of virtual supply offered at the forecast P90 and 1 MW of virtual demand bid at the P10; `k`
-scales both limits between the P50 and the band edges (`k100` is the full band, the book of
-record; `k050` and `k000` are sensitivities), and the naive band is the empirical P10/P90 of the
-same hour over the trailing four weeks. The headline is selection (gross PnL minus the
+scenario without fees; `docs/results.md` adds net PnL under an assumed fee haircut). The rule: in
+every hour whose P10, P50 and P90 are strictly increasing, 1 MW of virtual supply offered at the
+forecast P90 and 1 MW of virtual demand bid at the P10; `k` scales both limits between the P50
+and the band edges (`k100` is the full band, the book of record; `k050` and `k000` are
+sensitivities), and the naive band is the empirical P10/P90 of the same hour over the trailing
+four weeks. The headline is selection (gross PnL minus the
 unconditional day-ahead premium and the hour-shape term) with its daily t-statistic, read
 against the same bid rule on the naive band; the flat premium and hour-shape rows next to it are
 the two terms taken out, so the three `oos_all` rows sum to gross PnL. Both t-statistics are
@@ -122,7 +124,7 @@ flowchart LR
 | GitHub Actions `daily.yml` | live, unchanged: backup and alarm |
 | `ci.yml` | pull requests, manual dispatch and code pushes to `main`; read-only |
 | `platform-refresh.yml` | daily at 21:30 UTC and on dispatch; read-only; catches FMM up in the runner only and publishes a PnL summary |
-| `rehearse-issue.yml` | on the `rehearse-issue` label of a pull request; read-only |
+| `rehearse-issue.yml` | on the `rehearse-issue` label of a pull request, or dispatched with a base and a candidate ref; read-only |
 | Prefect deployments for the platform flows | none, and no deployment file; `docs/operations.md` says how one would be registered and why not on the managed pool |
 | Committing refreshed FMM or resource weather | by hand, through a pull request, every few weeks |
 | Flyte launch plan | serialised by `pyflyte package` in CI; never registered |
@@ -149,7 +151,9 @@ The build reads only committed files; its wall time is the figure in the results
 steps that touch the network are `pip install` and `dbt deps` (run once, when
 `warehouse/dbt_packages/` is missing). `make report` regenerates `docs/results.json`,
 `docs/results.md` and the results block above; `make catalog` regenerates
-[`warehouse/MODELS.md`](warehouse/MODELS.md).
+[`warehouse/MODELS.md`](warehouse/MODELS.md). `make docs` writes the dbt documentation site to
+`warehouse/target/static_index.html`, and `python -m caiso_platform dbt -- show --inline "select
+..."` queries the built warehouse.
 
 ## Data model
 
@@ -208,7 +212,7 @@ a bid clears on a strict inequality, so a tie does not clear; the battery's comm
 a day-ahead schedule delivered exactly, with separate charge, discharge and non-cash degradation
 lines; a plant delivers unless the price is below its offer floor; an hour without all four
 real-time intervals is null, never zero. A position exists before its prices do: committed before
-the deadline, `pending` until every hour has a day-ahead price, `provisional` while a real-time
+the deadline, `pending` until every position hour has its prices, `provisional` while a real-time
 price is inside its correction window, `settled` after. Every summary carries its day set, its
 window and its baselines (the same schedule on yesterday's prices; the same bid rule on a naive
 band; the unconditional premium of a price taker). [`docs/pnl.md`](docs/pnl.md).
@@ -256,7 +260,7 @@ registered to a cluster.
 | platform unit (`make test`) | `tests/platform` | pure functions on synthetic inputs: ingest, landing, bids, dispatch, physics, flows with fake fetchers |
 | dbt (`make warehouse`) | `warehouse/` | keys, contracts, reconciliations, DST completeness, unit tests on hand-made rows |
 | warehouse (`make test-warehouse`) | `tests/warehouse` | two builds per session (committed files, morning state), Python-versus-SQL parity for every book, the report round trip |
-| forecaster, durable (`make test-estimator`) | `tests/estimator` | parsers, fetch paths, the production anchors that reproduce a committed issue byte for byte |
+| forecaster, durable (`make test-estimator`, which also runs the contract tier) | `tests/estimator` | parsers, fetch paths, the production anchors that reproduce a committed issue byte for byte |
 | production contract (`make safety`) | `tests/prod_contract` | the production-safety checklist as code |
 | refactor proof (`make verify-split`) | `tests/refactor_proof` | the frozen reference copy of the forecaster and the differential suite; retired after the split has issued |
 
@@ -315,7 +319,7 @@ Re-run the last command after changing `prefect.yaml`. Flow code is cloned from 
 
 ## Repository map
 
-- `caiso_dam_estimator.py` - the forecaster: fetch, train, predict, evaluate, replay, backtest, compare, selftest
+- `caiso_dam_estimator.py` - the forecaster: gradient-boosted quantile models (P10, P50, P90) on weather, calendar, recent-price, gas and GHG, CAISO load and renewable forecast and outage features (a near bundle for one day ahead, a far bundle for two to seven), shifted hour by hour by their trailing errors, which also size the band; subcommands fetch, train, predict, evaluate, replay, backtest, compare and selftest (offline, on synthetic data: the one to run first)
 - `daily_loop.py`, `daily_loop.sh`, `flows.py`, `prefect.yaml` - the production loop and its Prefect flow
 - `battery_sim.py`, `exp_bundle_value.py` - the battery LP the storage book reuses, and a bundle experiment
 - `data/`, `models/`, `forecasts/` - production state: caches, model bundles, issued forecasts and scores

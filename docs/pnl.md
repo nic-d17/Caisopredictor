@@ -112,8 +112,8 @@ hour was curtailed is a row with zero energy, zero dollars and `n_lines = 0`, wh
 keeps per-day figures honest (the perfect-foresight battery is idle on seven days of the price
 history to date, five of them in 2025 and none in 2023 or 2024; the naive baselines on seven
 each). Dollars are null, never a partial sum, while any line is unsettled or any position hour
-lacks its price. The newest live issue is a pending position-day every morning; every
-evaluation window ends before it, so published figures do not move between a morning and an
+lacks its price. On the morning of an issue the newest live issue is a pending position-day;
+every evaluation window ends before it, so published figures do not move between a morning and an
 evening state of the data.
 
 The supply book counts the same hours everywhere. `int_supply__delivered_hourly` keeps only

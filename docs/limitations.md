@@ -19,6 +19,8 @@ with the row in `rpt_published_metrics`.
   its state of charge every day, commits a self-schedule on a point forecast where a real resource
   submits economic bids the market optimises against cleared prices, and can charge and discharge
   in the same hour at deeply negative prices.
+- Price-correction make-whole payments and real-time re-optimisation of the battery's schedule
+  are not modelled.
 - Supply plants are curtailed with perfect foresight against the cleared day-ahead price, which is
   what an offer floor does in the day-ahead market; a plant is assumed not to move prices.
 - There is no energy-sales book: the repository holds no customer load, so the retail side of an
