@@ -264,7 +264,7 @@ ingests, checks all thirteen sources, builds the facts and the warehouse and pub
 a scheduled read-only Actions job runs it daily. Durability comes from a by-hand pull request
 every few weeks: `make ingest ARGS="run --sources fmm_lmp --mode refetch"` (a `missing` run skips
 every chunk whose days are all present, final or not, so the last refresh's provisional prices
-would stay provisional), the weather sources, `make ingest ARGS="check"`, then a commit of
+can stay provisional), the weather sources, `make ingest ARGS="check"`, then a commit of
 `lake/raw/`, as [`docs/operations.md`](docs/operations.md) lays out. The Flyte workflows run by
 local execution (`pyflyte run`, and the `flyte` CI job). They have never been registered to a
 cluster.

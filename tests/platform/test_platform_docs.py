@@ -202,10 +202,10 @@ def test_the_readme_reading_of_the_results_holds_on_results_json(results):
 
 def test_every_documented_price_refresh_is_a_refetch():
     """`ingest run` defaults to `--mode missing`, which skips every chunk whose days are all
-    present and never reads the fetch stamp, so a refresh in that mode leaves the prices the
-    previous refresh committed as provisional exactly as they were. A price ingest a page hands
-    a reader without a `--start` is therefore a refetch, which begins no later than the first
-    day still holding a provisional price."""
+    present and never reads the fetch stamp, so a refresh in that mode confirms a provisional
+    price only when its chunk happens to hold a missing day. A price ingest a page hands a
+    reader without a `--start` is therefore a refetch, which begins no later than the first day
+    still holding a provisional price."""
     pages = [README, REPO_ROOT / "lake" / "raw" / "README.md", *sorted(DOCS.glob("*.md"))]
     commands = [(page, c) for page in pages for c in PRICE_INGEST.findall(page.read_text())]
     assert commands, "no page shows the price ingest"
