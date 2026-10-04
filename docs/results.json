@@ -1,8 +1,8 @@
 {
  "generated": {
-  "data_commit": "8ef01346db34ed1cebc7b6743e8aeedd952f5506",
-  "built_at_utc": "2026-10-03T11:06:22.011547+00:00",
-  "build_seconds": 55.295,
+  "data_commit": "4e9fdd2d33c7115ae59636bffa8f102f742b0082",
+  "built_at_utc": "2026-10-04T06:21:09.460436+00:00",
+  "build_seconds": 56.765,
   "data_through": {
    "dam_lmp": "2026-08-28 23:00 UTC",
    "fmm_lmp": "2026-10-03 01:15 UTC",
@@ -153,7 +153,7 @@
    "last_date": "2026-08-26",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 6.92272835938,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": true,
    "display_order": 300
@@ -267,7 +267,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 5.05744919326,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -381,7 +381,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 4.54021798203,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -495,7 +495,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 4.74768437016,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": true,
    "display_order": 320
@@ -609,7 +609,7 @@
    "last_date": "2026-07-04",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 5.35054687963,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -666,7 +666,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 6.42232121124,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -685,7 +685,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 7.01040303295,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -704,7 +704,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 7.6813290407,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -723,7 +723,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 8.06029037791,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -742,7 +742,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 8.28590809109,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -761,7 +761,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "same hour on the issue day (naive recent)",
    "baseline_value": 8.33010868217,
-   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the production record and replay rows a reconstruction from archived inputs.",
+   "caveat": "Hour-weighted over the scored days; the naive baseline is the same Pacific hour k days before the target (the last price known at issue); live rows are the forecasts production issued before the deadline and replay rows a reconstruction from archived inputs.",
    "source_model": "rpt_forecast_skill",
    "is_headline": false,
    "display_order": null
@@ -875,7 +875,7 @@
    "last_date": "2026-08-26",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 104.624459336,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -932,7 +932,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 94.7583136261,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -989,7 +989,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 74.3891049304,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1046,7 +1046,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 77.3873308126,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1103,7 +1103,7 @@
    "last_date": "2026-07-04",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 106.30086522,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1160,7 +1160,7 @@
    "last_date": "2023-12-31",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1217,7 +1217,7 @@
    "last_date": "2024-12-31",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1274,7 +1274,7 @@
    "last_date": "2025-12-31",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1312,7 +1312,7 @@
    "last_date": "2026-08-26",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1350,7 +1350,7 @@
    "last_date": "2026-08-26",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1388,7 +1388,7 @@
    "last_date": "2026-08-24",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1426,7 +1426,7 @@
    "last_date": "2026-08-24",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1464,7 +1464,7 @@
    "last_date": "2026-08-24",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1502,7 +1502,7 @@
    "last_date": "2026-07-04",
    "baseline_label": null,
    "baseline_value": null,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1540,7 +1540,7 @@
    "last_date": "2023-12-31",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 208.051941676,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1616,7 +1616,7 @@
    "last_date": "2024-12-31",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 166.049862081,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1692,7 +1692,7 @@
    "last_date": "2025-12-31",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 120.72861316,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1749,7 +1749,7 @@
    "last_date": "2026-08-26",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 90.995401088,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1806,7 +1806,7 @@
    "last_date": "2026-08-26",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 104.624459336,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1863,7 +1863,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 94.7583136261,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1920,7 +1920,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 74.3891049304,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -1977,7 +1977,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 77.3873308126,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2034,7 +2034,7 @@
    "last_date": "2026-07-04",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 106.30086522,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2091,7 +2091,7 @@
    "last_date": "2023-12-31",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 208.051941676,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2167,7 +2167,7 @@
    "last_date": "2024-12-31",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 166.049862081,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2243,7 +2243,7 @@
    "last_date": "2025-12-31",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 120.72861316,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2300,7 +2300,7 @@
    "last_date": "2026-08-26",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 90.995401088,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2357,7 +2357,7 @@
    "last_date": "2026-08-26",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 104.624459336,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2414,7 +2414,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 94.7583136261,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2471,7 +2471,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 74.3891049304,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2528,7 +2528,7 @@
    "last_date": "2026-08-24",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 77.3873308126,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
@@ -2585,7 +2585,7 @@
    "last_date": "2026-07-04",
    "baseline_label": "yesterday's prices (naive recent)",
    "baseline_value": 106.30086522,
-   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on a point forecast; no ancillary services or real-time re-optimisation.",
+   "caveat": "Day-ahead energy at the SP15 hub after the $3/MWh degradation charge; a 100 MW / 400 MWh battery committing one cycle a day as a self-schedule on its decision price (a point forecast for model_p50); no ancillary services or real-time re-optimisation.",
    "source_model": "rpt_storage_strategy_summary",
    "is_headline": false,
    "display_order": null
