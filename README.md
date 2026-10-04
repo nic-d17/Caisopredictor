@@ -291,6 +291,11 @@ unpinned; the exact versions the models were validated with are in `constraints.
 reasons: [`docs/decisions.md`](docs/decisions.md).
 
 <!-- forecaster-package:start -->
+The forecaster is the package [`caiso_dam/`](caiso_dam/), one module per concern, behind the
+unchanged entry point `caiso_dam_estimator.py`. The move is proven by `make verify-split` (every
+function body, constant and global binding identical to a frozen copy of the original script;
+differential runs byte for byte) and by the production anchors of `make test-estimator`; module
+map and rules for changing the code: [`docs/forecaster_package.md`](docs/forecaster_package.md).
 <!-- forecaster-package:end -->
 
 ## Limitations
