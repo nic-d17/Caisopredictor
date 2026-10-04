@@ -315,13 +315,15 @@ did not shrink against the published file; freshness against the source's bar (w
 
 ### Provisional and final
 
-Real-time prices are provisional for five business days. A row is final when the UTC date of
-the fetch that last confirmed it is at least `rt_final_after_days` (14) after the interval's UTC
-date, in `fct_fmm_prices_15min` and in `refetch_start` alike; dates, not instants, so a refresh
-at a fixed time of day settles whole days. Because the refetch start is driven by the data,
-refreshes weeks apart and a daily job both converge: no interval older than 16 days stays
-provisional (a fake-clock test runs 30 daily refreshes and two 18 days apart). An hour with
-fewer than four intervals has no real-time price and is `missing`, never zero.
+CAISO can correct a real-time price for five business days. The platform calls a row final when
+the UTC date of the fetch that last confirmed it is at least `rt_final_after_days` (14) after the
+interval's UTC date, which covers five business days across a holiday cluster, in
+`fct_fmm_prices_15min` and in `refetch_start` alike; dates, not instants, so a refresh at a fixed
+time of day settles whole days. Because the refetch start is driven by the data, refetch runs
+weeks apart and a daily job both converge: no interval older than 16 days stays provisional (a
+fake-clock test runs 30 daily refreshes and two 18 days apart). A run in `--mode missing` skips
+every chunk whose days are all present, provisional or not, so it is never the refresh. An hour
+with fewer than four intervals has no real-time price and is `missing`, never zero.
 
 ### Refreshing and committing FMM by hand
 

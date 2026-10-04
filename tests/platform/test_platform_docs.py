@@ -1,9 +1,10 @@
 """The README and the docs pages as published artefacts: the results block is what the renderer
 produces from the committed results.json and quotes no number outside it; the live record the
-prose states is the one every live row of results.json rests on; the Prefect setup commands of
-the Scheduling section are intact; the forecaster-package block is filled exactly when the
-package exists; every relative link resolves; the phrases that would over-claim are absent; the
-decisions page is a table of at least ten rows. Offline, reads the tree only."""
+prose states is the one every live row of results.json rests on; the price refresh the pages hand
+a reader is a refetch; the Prefect setup commands of the Scheduling section are intact; the
+forecaster-package block is filled exactly when the package exists; every relative link resolves;
+the phrases that would over-claim are absent; the decisions page is a table of at least ten rows.
+Offline, reads the tree only."""
 
 import json
 import re
@@ -51,6 +52,7 @@ LIVE_PARAGRAPH = "**Forecast skill.**"
 LIVE_COUNT = re.compile(r"rest on (\d+) forecasts")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 DATE_RANGE = re.compile(r"(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})")
+PRICE_INGEST = re.compile(r"run --sources fmm_lmp\b[^\"`\n]*")
 
 
 def _block(text: str, start: str, end: str) -> str:
@@ -190,6 +192,23 @@ def test_the_readme_reading_of_the_results_holds_on_results_json(results):
     for k in range(2, 8):
         row = m[f"forecast.replay.k{k}.oos_pristine.mae"]
         assert row["value"] > row["baseline_value"], k
+
+
+def test_every_documented_price_refresh_is_a_refetch():
+    """`ingest run` defaults to `--mode missing`, which skips every chunk whose days are all
+    present and never reads the fetch stamp, so a refresh in that mode leaves the prices the
+    previous refresh committed as provisional exactly as they were. A price ingest a page hands
+    a reader without a `--start` is therefore a refetch, which begins no later than the first
+    day still holding a provisional price."""
+    pages = [README, REPO_ROOT / "lake" / "raw" / "README.md", *sorted(DOCS.glob("*.md"))]
+    commands = [(page, c) for page in pages for c in PRICE_INGEST.findall(page.read_text())]
+    assert commands, "no page shows the price ingest"
+    wrong = [
+        f"{page.relative_to(REPO_ROOT)}: {c}"
+        for page, c in commands
+        if "--start" not in c and "--mode refetch" not in c
+    ]
+    assert not wrong, wrong
 
 
 def test_prefect_setup_commands_are_present_verbatim(readme):

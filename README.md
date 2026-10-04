@@ -248,10 +248,13 @@ re-requests a window and upserts, which is how provisional prices become final. 
 fetched into a staged copy, audited and published atomically, so a failed run leaves the previous
 chunk's files in place. The platform flow (`make refresh ARGS="..."`, `make backfill ARGS="..."`)
 ingests, checks all thirteen sources, builds the facts and the warehouse and publishes a summary;
-a scheduled read-only Actions job runs it daily. Durability comes from a by-hand pull request:
-`make ingest ARGS="run --sources fmm_lmp"`, check, commit `lake/raw/`, every few weeks. The Flyte
-workflows run by local execution (`pyflyte run`, and the `flyte` CI job). They have never been
-registered to a cluster.
+a scheduled read-only Actions job runs it daily. Durability comes from a by-hand pull request
+every few weeks: `make ingest ARGS="run --sources fmm_lmp --mode refetch"` (a `missing` run skips
+every chunk whose days are all present, final or not, so the last refresh's provisional prices
+would stay provisional), the weather sources, `make ingest ARGS="check"`, then a commit of
+`lake/raw/`, as [`docs/operations.md`](docs/operations.md) lays out. The Flyte workflows run by
+local execution (`pyflyte run`, and the `flyte` CI job). They have never been registered to a
+cluster.
 
 ## Engineering
 
