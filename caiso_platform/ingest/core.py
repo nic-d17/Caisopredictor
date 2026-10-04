@@ -8,10 +8,12 @@ audit found no error. A failed audit, an exception or a timeout therefore leaves
 files exactly as the previous chunk left them, and progress persists across a backfill that does
 not finish: a rerun fetches only what is still missing.
 
-Finality. Real-time prices are provisional for five business days. A row is final when the UTC
-date of its last fetch is at least RT_FINAL_AFTER_DAYS after the UTC date of the interval, in
-SQL and here alike; `refetch_start` turns that rule into the start of the daily refresh, so the
-status converges to final whatever the cadence of refreshes.
+Finality. CAISO can correct a real-time price for five business days. A row is final when the
+UTC date of its last fetch is at least RT_FINAL_AFTER_DAYS (14, which covers five business days
+across a holiday cluster) after the UTC date of the interval, in SQL and here alike;
+`refetch_start` turns that rule into the start of a refetch, so refetch runs converge to final
+whatever their cadence. A `missing` run skips every chunk whose days are all present, provisional
+or not, so it is never the refresh.
 """
 
 from __future__ import annotations
