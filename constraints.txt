@@ -1,6 +1,6 @@
 # Exact versions the committed model bundles were pickled and validated with.
 # Used by CI and developers:  pip install -r <requirements file> -c constraints.txt
-# requirements.txt itself is unpinned: see docs/operations.md.
+# requirements.txt itself is unpinned: see docs/decisions.md.
 holidays==0.99
 joblib==1.5.3
 matplotlib==3.11.0

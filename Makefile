@@ -21,7 +21,7 @@ LEGACY := caiso_dam_estimator.py battery_sim.py daily_loop.py flows.py exp_bundl
         catalog catalog-check ingest simulate refresh backfill safety acceptance clean
 
 setup:
-	@$(PY) -c "import sys; v = sys.version_info[:2]; sys.exit(0 if v in ((3, 12), (3, 13)) else 'Python 3.12 or 3.13 is required; the pinned wheels do not exist for %d.%d' % v)"
+	@$(PY) -c "import sys; v = sys.version_info[:2]; sys.exit(0 if v in ((3, 12), (3, 13)) else 'Python 3.12 or 3.13 is required, not %d.%d: the pinned numpy and scipy need 3.12 or newer, and 3.12 and 3.13 are the versions verified' % v)"
 	$(PY) -m pip install -r requirements-dev.txt -c constraints.txt
 
 lint:
