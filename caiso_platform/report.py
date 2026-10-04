@@ -227,10 +227,12 @@ def read_metrics(ctx: BuildContext) -> list[dict]:
 
 def data_commit(root: Path) -> str | None:
     """The commit the data was built from: the last one that touched the production caches or
-    the platform's raw lake. Null outside a git checkout."""
+    the platform's raw lake, leaving out the lake's provenance page, which is prose. Null outside
+    a git checkout."""
     try:
         out = subprocess.run(
-            ["git", "log", "-1", "--format=%H", "--", "data", "forecasts", "lake/raw"],
+            ["git", "log", "-1", "--format=%H", "--", "data", "forecasts", "lake/raw",
+             ":(exclude)lake/raw/README.md"],
             cwd=root, capture_output=True, text=True, check=True,
         )  # fmt: skip
     except (OSError, subprocess.CalledProcessError):
