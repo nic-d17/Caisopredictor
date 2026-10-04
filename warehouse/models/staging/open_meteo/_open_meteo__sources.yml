@@ -7,8 +7,9 @@ sources:
       value columns named `<variable>_previous_day<N>__<site>` for five variables, seven leads
       and eleven sites, keyed by the UTC valid hour. Radiation is labelled at the END of its
       averaging hour, as received.
-      Documented but not modelled: `weather_history.csv` (ERA5 reanalysis, hindsight weather
-      the production model never sees), `weather_histfcst.csv` (the archived operational
+      Documented but not modelled: `weather_history.csv` (the forecaster's hindsight weather:
+      the Open-Meteo archive's best-match model, which the forecaster labels ERA5; the
+      production model never sees it), `weather_histfcst.csv` (the archived operational
       forecast used only as a training splice) and `data/wx_snapshots/` (the live frames each
       issue fetched; several targets have more than one and the files are read by nothing in
       this project).
