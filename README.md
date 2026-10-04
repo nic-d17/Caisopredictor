@@ -62,12 +62,12 @@ every hour whose P10, P50 and P90 are strictly increasing, 1 MW of virtual suppl
 forecast P90 and 1 MW of virtual demand bid at the P10; `k` scales both limits between the P50
 and the band edges (`k100` is the full band, the book of record; `k050` and `k000` are
 sensitivities), and the naive band is the empirical P10/P90 of the same hour over the trailing
-four weeks. The headline is selection (gross PnL minus the
-unconditional day-ahead premium and the hour-shape term) with its daily t-statistic, read
-against the same bid rule on the naive band; the flat premium and hour-shape rows next to it are
-the two terms taken out, so the three `oos_all` rows sum to gross PnL. Both t-statistics are
-below 2: the selection result is a null, which is what a day-ahead price forecast that is not a
-spread forecast should give. Nothing is annualised or scaled by MW.
+four weeks. The headline is selection (gross PnL minus the unconditional day-ahead premium and
+the hour-shape term) with its daily t-statistic, read against the same bid rule on the naive
+band; the flat premium and hour-shape rows next to it are the two terms taken out, so the three
+`oos_all` rows sum to gross PnL. Both t-statistics are below 2: the selection result is a null,
+which is what a day-ahead price forecast that is not a spread forecast should give. Nothing is
+annualised or scaled by MW.
 
 **Supply.** Hub-priced, day-ahead-settled simulated plants on full calendar years only. The rows
 are the book of record, `curtail_negative`, which delivers unless the day-ahead price is negative
@@ -77,8 +77,8 @@ the strategy's figure, next to the flat day-ahead price.
 
 **Forecast skill.** The live rows rest on 16 forecasts, the ones production issued before the
 deadline for delivery days 2026-07-07, 2026-07-08, 2026-07-13, 2026-08-09, 2026-08-10 and
-2026-08-16 to 2026-08-26: a short record with long gaps. Only a complete, time-stamped file
-issued the day before delivery and before the deadline counts; the forecaster's own
+2026-08-16 to 2026-08-26: a short record with long gaps. Only the first complete, time-stamped
+file issued the day before delivery and before the deadline counts; the forecaster's own
 `forecasts/scorecard.csv` also scores files that do not, and nothing issued for a day after the
 window's end is quoted. `k1` in the labels is that one-day-ahead forecast, the one the books use.
 The P50 beats yesterday's price at horizon 1 on the live and the pristine replay rows; on the
