@@ -22,14 +22,14 @@ Headline rows of [`docs/results.md`](docs/results.md), each measured on a closed
 | t-statistic of daily selection, band_fade_k100 replay gross | t = 0.33 | a four-week price band (naive band fade): t = -0.42 | oos_all | 141 |
 | Selection, band_fade_k100 live gross | $731 | a four-week price band (naive band fade): -$1,279 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | t-statistic of daily selection, band_fade_k100 live gross | t = 1.59 | a four-week price band (naive band fade): t = -0.58 | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
-| Shape value factor, solar_mojave_100mw curtail_negative 2025 | 0.422 |  | cy2025 | 365 |
+| Shape value factor next to the fleet's, solar_mojave_100mw 2025 | 0.422 | fleet forecast's value factor: 0.405 | cy2025 | 365 |
 | Realized price per potential MWh, solar_mojave_100mw curtail_negative 2025 | 16.71 $/MWh | flat day-ahead price: 32.22 $/MWh | cy2025 | 365 |
 | Revenue per MW-year, solar_mojave_100mw curtail_negative 2025 | 49,094 $/MW-yr |  | cy2025 | 365 |
 | MAE of the P50, live k1 | 6.10 $/MWh | same hour on the issue day (naive recent): 6.92 $/MWh | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | P10-P90 band coverage, live k1 | 0.714 |  | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | MAE of the P50, replay k1 | 4.21 $/MWh | same hour on the issue day (naive recent): 4.75 $/MWh | oos_pristine | 43 |
 
-Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 57 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `4e9fdd2d33c7115ae59636bffa8f102f742b0082`).
+Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 61 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `4e9fdd2d33c7115ae59636bffa8f102f742b0082`).
 <!-- results:end -->
 
 Every row above is a row of `marts.rpt_published_metrics`, measured on a closed evaluation window
