@@ -38,9 +38,12 @@ windows: `cy*` are calendar years of price history; `oos_*` are out-of-sample re
 forecasts reconstructed from archived inputs through the forecaster's own CLI, of which
 `oos_all` is every replay day and `oos_pristine` the part no model or layer decision has seen;
 `live_2026q3` holds the forecasts production issued before the deadline for its delivery days,
-which cover only some of them (the days column). A position-day moves `pending -> provisional ->
-settled` as its prices are published and confirmed; every day of a closed window is `settled`,
-and the platform refresh that advances a day is a daily batch.
+which cover only some of them (the days column): the window predates the Prefect deployment
+described under Scheduling (`git log -- prefect.yaml`), and the schedulers before it, a job on a
+workstation and a late-starting Actions cron, missed the issue window on most mornings. A
+position-day moves `pending -> provisional -> settled` as its prices are published and confirmed;
+every day of a closed window is `settled`, and the platform refresh that advances a day is a
+daily batch.
 
 **Storage.** The battery book is where the forecast matters least: the forecast-driven schedule
 (`model_p50`, the daily LP committed on the forecast P50) captures most of what perfect foresight
