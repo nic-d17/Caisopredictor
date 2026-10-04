@@ -50,8 +50,11 @@ seeds:
         data_tests: [not_null]
   - name: headline_metrics
     description: >
-      The metric ids rendered in the README results block, in `display_order`. Storage and
-      trading rows come first, then prices, supply from 200 and forecast skill from 300.
+      The metric ids rendered in the README results block, in `display_order`: the storage book
+      from 100, the trading book from 150, supply from 200 and forecast skill from 300, the order
+      the README reads in. Between 8 and 14 rows (the singular test
+      `reporting__headline_set_between_8_and_14_rows`), so the block stays one screen; every
+      other row of `rpt_published_metrics` is on `docs/results.md`.
     config:
       column_types: {metric_id: varchar, display_order: integer}
     columns:

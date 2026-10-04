@@ -29,6 +29,7 @@ import pandas as pd
 
 from caiso_platform.io import manifest_path
 from caiso_platform.paths import BuildContext, default_context
+from caiso_platform.seeds import read_seed
 
 RESULTS_START = "<!-- results:start -->"
 RESULTS_END = "<!-- results:end -->"
@@ -72,6 +73,11 @@ SECTION_TITLES = {
     "forecast": "Forecast skill",
     "prices": "Prices",
 }
+# Within a section of the results page, a book reads in the order of its strategies' roles: the
+# book of record, then the sensitivities, the baselines and the bound, in the strategies seed's
+# order within a role (a reader meets the book of record first, not the price taker whose id
+# sorts first).
+ROLE_ORDER = ("strategy", "sensitivity", "baseline", "bound")
 SPAN_SHOWN_BELOW = 0.98
 
 
@@ -350,6 +356,28 @@ def _sections(metrics: list[dict]) -> list[str]:
     return ordered + sorted(present - set(SECTION_ORDER))
 
 
+def _strategy_ranks() -> dict[str, tuple[int, int]]:
+    """Each strategy's place on the page, from the strategies seed: its role's position in
+    ROLE_ORDER, then its row in the seed."""
+    seed = read_seed("strategies")
+    roles = zip(seed["strategy_id"], seed["role"], strict=True)
+    return {
+        sid: (ROLE_ORDER.index(role) if role in ROLE_ORDER else len(ROLE_ORDER), i)
+        for i, (sid, role) in enumerate(roles)
+    }
+
+
+def _section_rows(metrics: list[dict], section: str, ranks: dict) -> list[dict]:
+    """The section's rows in id order, except that a strategy segment of the id sorts by the
+    strategy's role, not its spelling: a book reads from its book of record, and within an
+    asset or a resource the strategies keep that order too."""
+
+    def key(m: dict) -> tuple:
+        return tuple((0, ranks[p]) if p in ranks else (1, p) for p in m["metric_id"].split("."))
+
+    return sorted((m for m in metrics if m["section"] == section), key=key)
+
+
 def _platform_sentence(results: dict) -> str:
     g, p, t = results["generated"], results["platform"], results["generated"]["data_through"]
     seconds = g.get("build_seconds")
@@ -397,6 +425,7 @@ def render_results_md(results: dict) -> str:
                 f"| {w['window_id']} | {w['basis']} | {w['start_date']} | {w['end_date']} "
                 f"| {_escape(w['description'])} |"
             )
+    ranks = _strategy_ranks()
     for section in _sections(metrics):
         lines += [
             "",
@@ -405,7 +434,7 @@ def render_results_md(results: dict) -> str:
             "| metric | what | value | baseline | window | days | caveat |",
             "|---|---|---|---|---|---|---|",
         ]
-        for m in (m for m in metrics if m["section"] == section):
+        for m in _section_rows(metrics, section, ranks):
             value = format_value(m["value"], m["unit"])
             lines.append(
                 f"| `{m['metric_id']}` | {_escape(_what(m))} | {value}"

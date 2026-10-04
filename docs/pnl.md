@@ -12,7 +12,7 @@ every dollar is computed in the warehouse (`warehouse/models/intermediate/pnl/`,
 |---|---|---|---|---|
 | `trading` | `virtual_sp15_1mw`: 1 MW convergence bids at the hub | one bid per hour and side: size and limit price (`virtual_bids`) | clears each bid against the published day-ahead price, liquidates the award at the fifteen-minute market, writes two legs | day-ahead LMP on the award; the simple mean of the four FMM LMPs of the hour on the liquidation |
 | `storage` | `bess_sp15_100mw_4h`: 100 MW / 400 MWh, round-trip efficiency 0.86, one cycle a day, $3/MWh degradation, 50% initial state of charge (the `battery_sim.py` defaults, in the `battery_assets` seed) | the hourly charge, discharge and state of charge of the daily LP committed on a decision price (`battery_dispatch`), with per-day control totals | day-ahead energy legs for charge and discharge, a non-cash degradation leg | day-ahead LMP; the committed schedule is a day-ahead schedule delivered exactly |
-| `supply` | four hypothetical 100 MWac resources, two solar and two wind (`docs/simulator.md`) | hourly potential generation | applies the strategy's offer floor, one day-ahead energy leg | day-ahead LMP on simulated generation: the day-ahead schedule equals realised generation |
+| `supply` | four hypothetical 100 MWac resources, two solar and two wind ([`simulator.md`](simulator.md)) | hourly potential generation | applies the strategy's offer floor, one day-ahead energy leg | day-ahead LMP on simulated generation: the day-ahead schedule equals realised generation |
 
 The books are independent simulations of different sizes. Reports show them side by side
 (`rpt_pnl_book_monthly`) and never sum them into a portfolio. There is no retail load book: the
@@ -112,15 +112,15 @@ hour was curtailed is a row with zero energy, zero dollars and `n_lines = 0`, wh
 keeps per-day figures honest (the perfect-foresight battery is idle on seven days of the price
 history to date, five of them in 2025 and none in 2023 or 2024; the naive baselines on seven
 each). Dollars are null, never a partial sum, while any line is unsettled or any position hour
-lacks its price. The newest live issue is a pending position-day every morning; every
-evaluation window ends before it, so published figures do not move between a morning and an
+lacks its price. On the morning of an issue the newest live issue is a pending position-day;
+every evaluation window ends before it, so published figures do not move between a morning and an
 evening state of the data.
 
 The supply book counts the same hours everywhere. `int_supply__delivered_hourly` keeps only
 Pacific days with a day-ahead price in every hour, so the cache's partial first day
 (2023-03-31, seven priced hours: the history starts at UTC midnight) and, after an afternoon
 fetch, its partial last day are positions nowhere: not in the supply ledger, not in the daily
-table and not in `rpt_supply_resource_yearly` (`docs/simulator.md`). Per resource, strategy and
+table and not in `rpt_supply_resource_yearly` ([`simulator.md`](simulator.md)). Per resource, strategy and
 calendar year the yearly report therefore equals the sum of the daily table's supply rows, and
 `pnl__supply_yearly_equals_daily_pnl` holds the two marts to that identity on every build.
 Partial years are flagged in the yearly report and never featured.
@@ -245,6 +245,9 @@ redesign (EDAM and the day-ahead market enhancements) and the change of forecast
 
 Positions are "simulated paper positions, price-taker, 1 MW, hub-settled, before fees and
 uplift". A forecast-driven window is never annualised and a trading figure is never scaled by
-MW; `usd_per_kw_year` exists only for full calendar years of the storage baselines. Nothing
-"would have earned": a figure is what the rule settles to on the days it covers. The battery
-commits a self-schedule on a point forecast while a real resource bids economically.
+MW; `usd_per_kw_year` exists only for full calendar years of the storage baselines. No figure is
+a counterfactual earning claim: it is what the rule settles to on the days it covers. The battery
+commits a self-schedule on a point forecast while a real resource bids economically. The
+published rows of both books, with their windows, baselines and caveats, are the storage and
+trading sections of [`results.md`](results.md); what is not modelled is collected in
+[`limitations.md`](limitations.md).

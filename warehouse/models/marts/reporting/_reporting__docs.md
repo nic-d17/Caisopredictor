@@ -13,5 +13,6 @@ The number the metric is read against, resolved by the catalog's `baseline_kind`
 baseline is another column of the same source row (the naive-recent MAE next to the forecast's
 MAE, the flat price next to the realized price); a `strategy` baseline is the same measure of
 the strategy named in `baseline_ref` on the same window, asset or year. Null when the metric has
-no baseline. One baseline per row: a second comparison is a second catalog row.
+no baseline, and on the baseline strategy's own rows (a figure is not read against itself). One
+baseline per row: a second comparison is a second catalog row.
 {% enddocs %}

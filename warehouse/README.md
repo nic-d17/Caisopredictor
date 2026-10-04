@@ -86,13 +86,15 @@ Lower-case keywords, one column per line, CTEs named for what they hold, a comme
 of every model saying what it is and why the non-obvious choice was made (the comment is the
 place for the rule, the YAML description for the reader). Joins on `ts_utc` use `using`. Column
 aliases line up in a block when a block has more than a few of them. Window and aggregate
-functions over a Pacific day partition by `opr_date`, never by `(opr_date, he_pt)`.
+functions over a Pacific day partition by `opr_date`, never by `(opr_date, he_pt)`. The one
+exception to one column per line is `rpt_published_metrics`, which a test holds under 200 lines
+whatever the row count, so its select lists are packed.
 
 ## Materialisation
 
-Measured on the committed data (`make warehouse`: 33.5 s wall, of which the replay is 22.7 s, the
-landing 1.8 s and dbt 8.5 s; dbt's own figure for 223 nodes is 4.4 s). Row counts and seconds per
-model from `target/run_results.json`.
+Measured on the committed data with the core and forecast layers alone (`make warehouse`: 33.5 s
+wall, of which the replay is 22.7 s, the landing 1.8 s and dbt 8.5 s; dbt's own figure for 223
+nodes is 4.4 s). Row counts and seconds per model from `target/run_results.json`.
 
 | layer | models | materialisation | rows | seconds |
 |---|---|---|---|---|
@@ -103,6 +105,11 @@ model from `target/run_results.json`.
 | intermediate, `forecast` | `int_forecasts__issues`, `int_forecasts__naive_baselines` | view | 22 files; 209,328 (29,904 hours x 7 horizons) | < 0.1 |
 | marts, `core` | `dim_hour`, `dim_date`, `dim_window_day`, `dim_weather_site`, `fct_dam_prices_hourly`, `fct_dam_prices_daily`, `fct_weather_forecast_hourly`, `fct_market_fundamentals_hourly` | table | 43,824; 1,826; 1,620; 11; 29,904; 1,247; 1,731,576; 29,904 | 0.1 to 0.3 each |
 | marts, `forecast` | `fct_forecast_hourly`, `fct_forecast_error_hourly`, `fct_forecast_error_daily`, `rpt_forecast_skill` | table | 30,206; 30,206; 1,000; 29 | < 0.2 each |
+
+The layers built on top of these (`caiso_rt` staging and the `prices` marts, the `positions`
+staging and the `pnl` intermediate and marts, the `resources` staging and the `supply` marts,
+`reporting`) are listed with their keys, materialisations and test counts in `MODELS.md`; the
+build time of the whole project is the `build_seconds` figure the results page quotes.
 
 The only heavy model is the weather staging table: it casts the 385 value columns of the
 36 MB previous-runs file to double (the sniffer types integer-looking columns as `BIGINT`),
@@ -121,12 +128,24 @@ trading book reads.
 
 ## Incremental models
 
-`fct_fmm_prices_15min` (`delete+insert` on `[node, interval_start_utc]`, filtered on a load-time
-watermark) is the one incremental model, and through `int_prices__fmm_hourly` it is the one
-real-time price store the books read. The hygiene rule: run `make clean` (or `--full-refresh`)
-after any change to `lake/raw/fmm_lmp/` that is not an upsert through `ingest run` (a branch
-switch, a revert), because a `delete+insert` model never deletes rows its source lost; the drift
-test `prices__fmm_15min_matches_files` turns the stale case into a red build.
+`fct_fmm_prices_15min` is the one incremental model (`delete+insert` on
+`(node, interval_start_utc)`, contract enforced), and through `int_prices__fmm_hourly` it is the
+one real-time price store the books read. Its filter is a load-time watermark,
+`fetched_at_utc >= max(fetched_at_utc)` of the table, not an event-time lookback. The
+counter-example: with `opr_date >= max(opr_date) - 16 days`, a backfill that lands 2024 after
+2025 and 2026 inserts nothing (every 2024 date is older than the lookback), and a correction
+OASIS publishes for an interval 20 days old is dropped the same way; the fetch stamp moves on
+exactly the rows a fetch wrote or confirmed, whatever their date. `>=` rather than `>`: a build
+between two chunk promotions of one run must not miss the later chunk, which carries the same
+stamp. `coalesce(max(...), epoch)`: an empty source leaves an empty table instead of an error.
+`delete+insert` never deletes a row its source lost, so the singular test
+`prices__fmm_15min_matches_files` compares the table with the staging view on every build and
+fails the build on any phantom, missing or differing row, naming `make clean`;
+`tests/warehouse/test_prices_incremental_parity.py` lands an older tranche with a later stamp
+and one corrected row and requires the incremental result to equal a full refresh. The hygiene
+rule: `make clean` (or `--full-refresh`) after any change to `lake/raw/fmm_lmp/` that is not an
+upsert through `ingest run` (a branch switch, a revert); a refresh through `ingest run` needs
+neither. Every other model is a view or a table rebuilt from files on every build.
 
 ## Layout
 

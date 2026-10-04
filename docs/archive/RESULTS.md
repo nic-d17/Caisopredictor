@@ -1,3 +1,19 @@
+> **Archived, 2026-10.** Kept for history. This page was written against older code and data
+> (caches through 2026-07, the replay files that predate the per-hour walk-forward layer, and
+> the previous weather pipeline); its numbers no longer reproduce from the repository. Current,
+> regenerated results are in [`docs/results.md`](../results.md), every row from
+> `marts.rpt_published_metrics` with its window and baseline. Superseded in particular: the
+> horizon table (it reproduces only on caches truncated at 2026-07-11); the five-day scorecard
+> (its first three days are untagged post-deadline files, not pre-deadline issues); the
+> cross-generation re-issue rows that no file backs; "NEW 3.83 vs OLD 4.11" (part of its
+> comparison window is in sample for the new bundle); the battery table's "+1.24 $/kW-yr,
+> 46% of the gap" (stale replay inputs and the weaker weekly baseline; the primary baseline is now yesterday's
+> prices); the bias-invariance corollary and the "+0.03 $/kW-yr" bundle exhibit (the per-hour
+> recentering changes the hour shape); "best OOS day MAE 2.00" (an older layer's plot); the TB4
+> trend figures; the "Gate status" paragraph (`backtest` judges its two fixed gates, recentered
+> k=1 MAE within 0.05 of 4.13 and |bias| below 1, on the newest 120 delivery days, so their
+> verdicts move with the data; the page records those of July 2026).
+
 # RESULTS — CAISO DAM SP15 estimator (as of 2026-07-05)
 
 Numbers only. Every table lists the command that regenerates it.
