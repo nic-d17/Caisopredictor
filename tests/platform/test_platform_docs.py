@@ -179,16 +179,22 @@ def test_the_readme_reading_of_the_results_holds_on_results_json(results):
     spread = [m[f"prices.cy{y}.tb4_spread"]["value"] for y in years]
     assert ceiling[0] > ceiling[1] and spread[0] > spread[1]
     # Trading: the flat premium, the hour-shape term and selection on oos_all sum to gross PnL;
-    # both t-statistics of daily selection are below 2.
+    # oos_all is the larger sample and oos_pristine's selection reads the same way; both
+    # t-statistics of daily selection are below 2, as is oos_pristine's.
     replay = "trading.band_fade_k100.replay.oos_all.gross."
+    pristine = "trading.band_fade_k100.replay.oos_pristine.gross."
     terms = sum(m[replay + k]["value"] for k in ("premium_flat", "hour_shape", "selection"))
     assert terms == pytest.approx(m[replay + "gross"]["value"], abs=1e-6)
-    for t_stat in (replay, "trading.band_fade_k100.live.live_2026q3.gross."):
+    assert m[replay + "selection"]["n_days"] > m[pristine + "selection"]["n_days"]
+    assert (m[replay + "selection"]["value"] > 0) == (m[pristine + "selection"]["value"] > 0)
+    for t_stat in (replay, pristine, "trading.band_fade_k100.live.live_2026q3.gross."):
         assert abs(m[t_stat + "t_stat_selection"]["value"]) < 2
     # Forecast skill: the P50 beats yesterday's price at horizon 1 on the live and the pristine
-    # replay rows, and loses to it at every horizon from 2 to 7 on the pristine window.
+    # replay rows; the live P10-P90 band holds fewer actual prices than the 80% it is built for;
+    # the P50 loses to yesterday's price at every horizon from 2 to 7 on the pristine window.
     for key in ("forecast.live.k1.live_2026q3.mae", "forecast.replay.k1.oos_pristine.mae"):
         assert m[key]["value"] < m[key]["baseline_value"], key
+    assert m["forecast.live.k1.live_2026q3.coverage"]["value"] < 0.8
     for k in range(2, 8):
         row = m[f"forecast.replay.k{k}.oos_pristine.mae"]
         assert row["value"] > row["baseline_value"], k

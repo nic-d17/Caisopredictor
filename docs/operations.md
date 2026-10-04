@@ -25,8 +25,10 @@ A refresh rewrites the current year's FMM file and moves `fetched_at_utc` on eve
 confirmed; `git diff --stat lake/raw` shows the vintage change. A run that ends `ok=False` with
 `OASIS returned an error document` on a one-day chunk is an outage: nothing was written, no gap
 was recorded, rerun it later. Never merge or push to `main` between 08:30 and 10:00 Pacific: the
-forecast loop pushes its own commit from an ephemeral runner during that window and never pulls,
-so a push of ours makes its push non-fast-forward and the morning's forecast is lost.
+forecast loop pulls once when it starts and pushes its commit minutes later from an ephemeral
+runner without pulling again, so a push of ours in between makes its push non-fast-forward. The
+run still ends green (it catches the failed push), its forecast is lost with the runner, and only
+a later run inside the 06:00-09:55 window issues again.
 
 `make clean` is not needed after a refresh: the ingest is an upsert on the interval key and the
 incremental model's watermark is the fetch stamp, so the new rows are picked up by the next build.
@@ -56,12 +58,13 @@ build (`reporting__catalog_rows_publish`).
 
 `ci.yml` runs five jobs (lint, estimator, refactor-proof, platform, flyte) on every push to a
 pull request and on code pushes to `main` (the loop's data commits are excluded by
-`paths-ignore`). The planning figure is about 30 minutes of Actions minutes per push to a pull
+`paths-ignore`). Estimated from the job list, that is about 30 Actions minutes per push to a pull
 request and about 45 per push to `main`, which also runs the platform job on a second Python
-version; the measured figure of a real run replaces it here. `platform-refresh.yml` costs about
-five minutes a day. `daily.yml`, the production loop's backup runner and its only alarm, draws on
-the same monthly allowance of Actions minutes, and scheduled workflows stop starting when it runs
-out, with no signal in the repository: a month that runs out of minutes turns the alarm off.
+version, and about five minutes a day for `platform-refresh.yml`; the Usage page of each run on
+GitHub has the measured figure. `daily.yml`, the production loop's backup runner and its only
+alarm, draws on the same monthly allowance of Actions minutes, and scheduled workflows stop
+starting when it runs out, with no signal in the repository: a month that runs out of minutes
+turns the alarm off.
 Squash pushes to a pull request rather than pushing every commit; `cancel-in-progress` keeps a
 burst of pushes from paying for superseded runs; if the allowance is tight, delete the
 `schedule:` block of `platform-refresh.yml` before touching anything else.
@@ -122,10 +125,11 @@ run sees the file and skips, and the file stays in `forecasts/`.
 
 The refactor proof (`tests/refactor_proof/`, `make verify-split`, the `refactor-proof` CI job)
 exists to accept one change, a pure move of the forecaster's code, and holds the orchestration
-files and the forecaster byte-identical to a reference copy. On the first intentional change to
-the forecaster (a new feature, a retrain), retire it: delete `tests/refactor_proof/`, the
-`refactor-proof` job of `ci.yml` and the `verify-split` target of the Makefile. Then re-point the
-durable anchors instead of loosening them: let the new code issue in production, set
+files and the forecaster byte-identical to a reference copy. Retire it once that move has issued
+in production, or on the first intentional change to the forecaster (a new feature, a retrain)
+if that comes first: delete `tests/refactor_proof/`, the `refactor-proof` job of `ci.yml` and the
+`verify-split` target of the Makefile. On the intentional change, re-point the durable anchors
+instead of loosening them: let the new code issue in production, set
 `ANCHOR_COMMIT` in `tests/estimator/est_harness.py` to a commit holding that issue, and
 `ISSUE_SNAPSHOT`, `ISSUE_CLOCK` (its `issued_at_utc`) and `ISSUE_TARGET` in
 `tests/estimator/test_est_anchors.py` to that issue's snapshot name, clock and delivery date;

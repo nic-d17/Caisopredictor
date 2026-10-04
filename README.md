@@ -53,10 +53,10 @@ and on the live window ([`docs/results.md`](docs/results.md)); the forecast's re
 confined to `oos_selection`, the window that selected the model, and to `oos_all`, which contains
 it. Day-ahead-only arbitrage for a four-hour battery rides the daily price shape, which is stable;
 the battery here commits a self-schedule on a point forecast, where a real resource bids
-economically. The dollar scale of the book (net PnL per MW-day by window and per kW-year on the
-two full calendar years, for every strategy including the perfect-foresight ceiling) is on
-`docs/results.md`, where the ceiling falls from 2024 to 2025 as the mean daily spread between
-the four highest and the four lowest hours narrows.
+economically. The dollar scale of the book (net PnL per MW-day by window, and per kW-year on the
+two full calendar years for the schedules that run on them: yesterday's prices, last week's and
+the perfect-foresight ceiling) is on `docs/results.md`, where the ceiling falls from 2024 to 2025
+as the mean daily spread between the four highest and the four lowest hours narrows.
 
 **Trading.** The virtual-bid book is a mechanism demonstration on the replay and live days the
 table shows, 1 MW paper positions at the hub before fees and uplift (`gross` in the labels is the
@@ -68,9 +68,11 @@ sensitivities), and the naive band is the empirical P10/P90 of the same hour ove
 four weeks. The headline is selection (gross PnL minus the unconditional day-ahead premium and
 the hour-shape term) with its daily t-statistic, read against the same bid rule on the naive
 band; the flat premium and hour-shape rows next to it are the two terms taken out, so the three
-`oos_all` rows sum to gross PnL. Both t-statistics are below 2: the selection result is a null,
-which is what a day-ahead price forecast that is not a spread forecast should give. Nothing is
-annualised or scaled by MW.
+`oos_all` rows sum to gross PnL. Trading quotes `oos_all` for the larger sample, since the bid
+rules were fixed before any real-time price was joined ([`docs/pnl.md`](docs/pnl.md)); on
+`oos_pristine` selection reads the same way. Both t-statistics are below 2, as is
+`oos_pristine`'s: the selection result is a null, which is what a day-ahead price forecast that
+is not a spread forecast should give. Nothing is annualised or scaled by MW.
 
 **Supply.** Hub-priced, day-ahead-settled simulated plants on full calendar years only. The rows
 are the book of record, `curtail_negative`, which delivers unless the day-ahead price is negative
@@ -80,13 +82,14 @@ the strategy's figure, next to the flat day-ahead price.
 
 **Forecast skill.** The live rows rest on 16 forecasts, the ones production issued before the
 deadline for delivery days 2026-07-07, 2026-07-08, 2026-07-13, 2026-08-09, 2026-08-10 and
-2026-08-16 to 2026-08-26: a short record with long gaps. Only the first complete, time-stamped
-file issued the day before delivery and before the deadline counts; the forecaster's own
-`forecasts/scorecard.csv` also scores files that do not, and nothing issued for a day after the
-window's end is quoted. `k1` in the labels is that one-day-ahead forecast, the one the books use.
-The P50 beats yesterday's price at horizon 1 on the live and the pristine replay rows; on the
-horizon curve in `docs/results.md` the far bundle loses to yesterday's price at every horizon
-from 2 to 7. The platform line counts dbt data tests, not the pytest tiers.
+2026-08-16 to 2026-08-26: a short record with long gaps. Only a day's first file counts, and
+only if it is complete, time-stamped and issued the day before delivery, before the deadline;
+the forecaster's own `forecasts/scorecard.csv` also scores files that do not, and nothing issued
+for a day after the window's end is quoted. `k1` in the labels is that one-day-ahead forecast,
+the one the books use. The P50 beats yesterday's price at horizon 1 on the live and the pristine
+replay rows, but the live band is too narrow: fewer actual prices fall inside it than its
+quantiles promise. On the horizon curve in `docs/results.md` the far bundle loses to yesterday's
+price at every horizon from 2 to 7.
 
 ## Architecture
 
@@ -132,13 +135,14 @@ flowchart LR
 | Committing refreshed FMM or resource weather | by hand, through a pull request, every few weeks |
 | Flyte launch plan | serialised by `pyflyte package` in CI; never registered |
 
-Three rules hold the two halves apart. The orchestration of the issue path is byte-identical:
-`flows.py`, `daily_loop.py`, `daily_loop.sh`, `prefect.yaml`, `requirements.txt` and `daily.yml`
-are hash-locked by a test, and the forecaster they call is `caiso_dam_estimator.py`. Python
-decides, SQL keeps the books: Python emits bids, dispatch and potential generation as facts;
-clearing, curtailment, settlement, PnL and attribution are dbt models, and Python's only dollar
-figure is a control total a dbt test reconciles against. One writer per store: production writes
-`data/`, `forecasts/` and `models/`; platform ingest writes `lake/raw/`; the fact builders write
+Three rules hold the two halves apart. The orchestration of the issue path is byte-identical to
+the versions `tests/refactor_proof/protected.sha256` records: `flows.py`, `daily_loop.py`,
+`daily_loop.sh`, `prefect.yaml`, `requirements.txt` and `daily.yml` are hash-locked by a test,
+and the forecaster they call is `caiso_dam_estimator.py`. Python decides, SQL keeps the books:
+Python emits bids, dispatch and potential generation as facts; clearing, curtailment,
+settlement, PnL and attribution are dbt models, and Python's only dollar figure is a control
+total a dbt test reconciles against. One writer per store: production writes `data/`,
+`forecasts/` and `models/`; platform ingest writes `lake/raw/`; the fact builders write
 `lake/derived/`; dbt alone writes the DuckDB file. [`docs/architecture.md`](docs/architecture.md)
 has the lineage, the daily timeline and the test tiers.
 
@@ -155,8 +159,8 @@ steps that touch the network are `pip install` and `dbt deps` (run once, when
 `warehouse/dbt_packages/` is missing). `make report` regenerates `docs/results.json`,
 `docs/results.md` and the results block above; `make catalog` regenerates
 [`warehouse/MODELS.md`](warehouse/MODELS.md). `make docs` writes the dbt documentation site to
-`warehouse/target/static_index.html`, and `python -m caiso_platform dbt -- show --inline "select
-..."` queries the built warehouse.
+`warehouse/target/static_index.html`, and `.venv-dev/bin/python -m caiso_platform dbt -- show
+--inline "select ..."` queries the built warehouse.
 
 ## Data model
 
@@ -209,12 +213,12 @@ count: [`warehouse/MODELS.md`](warehouse/MODELS.md); the dbt project's conventio
 
 Three simulated books, side by side and never summed: `trading` (1 MW convergence bids at the
 hub), `storage` (a 100 MW / 400 MWh battery on the daily LP of `battery_sim.py`) and `supply`
-(four hypothetical 100 MW plants). Settlement, in five lines: a virtual award is paid the
-day-ahead price and liquidated at the simple mean of the four fifteen-minute prices of the hour;
-a bid clears on a strict inequality, so a tie does not clear; the battery's committed schedule is
-a day-ahead schedule delivered exactly, with separate charge, discharge and non-cash degradation
-lines; a plant delivers unless the price is below its offer floor; an hour without all four
-real-time intervals is null, never zero. A position exists before its prices do: committed before
+(four hypothetical 100 MW plants). Settlement: a virtual award is paid the day-ahead price and
+liquidated at the simple mean of the four fifteen-minute prices of the hour; a bid clears on a
+strict inequality, so a tie does not clear; the battery's committed schedule is a day-ahead
+schedule delivered exactly, with separate charge, discharge and non-cash degradation lines; a
+plant delivers unless the price is below its offer floor; an hour without all four real-time
+intervals is null, never zero. A position exists before its prices do: committed before
 the deadline, `pending` until every position hour has its prices, `provisional` while a real-time
 price is inside its correction window, `settled` after. Every summary carries its day set, its
 window and its baselines (the same schedule on yesterday's prices; the same bid rule on a naive
@@ -222,11 +226,15 @@ band; the unconditional premium of a price taker). [`docs/pnl.md`](docs/pnl.md).
 
 ## Supply analytics
 
-A resource is a row of `warehouse/seeds/supply_resources.csv`: add one, run `make warehouse`,
-read `marts.rpt_supply_resource_yearly`. The same code and SQL behind one command:
+A resource is a row of `warehouse/seeds/supply_resources.csv` at a site of the `weather_sites`
+seed: add one, run `make warehouse`, read `marts.rpt_supply_resource_yearly`. A site whose
+weather is not yet under `lake/raw/resource_weather/` needs it fetched first, by the weather
+ingest of [`docs/operations.md`](docs/operations.md), which requests every site a resource row
+names; `simulate --lat ... --lon ... --name ... --weather fetch` runs a one-off point without a
+seed row. The same code and SQL behind one command:
 
 ```bash
-python -m caiso_platform simulate --type solar --mw 100 --site mojave
+.venv-dev/bin/python -m caiso_platform simulate --type solar --mw 100 --site mojave
 ```
 
 It simulates the plant from the committed weather (DNI/DHI and HRRR 80 m wind, SP15 sites),
@@ -268,17 +276,17 @@ cluster.
 | warehouse (`make test-warehouse`) | `tests/warehouse` | two builds per session (committed files, morning state), Python-versus-SQL parity for every book, the report round trip |
 | forecaster, durable (`make test-estimator`, which also runs the contract tier) | `tests/estimator` | parsers, fetch paths, the production anchors that reproduce a committed issue byte for byte |
 | production contract (`make safety`) | `tests/prod_contract` | the production-safety checklist as code |
-| refactor proof (`make verify-split`) | `tests/refactor_proof` | the frozen reference copy of the forecaster and the differential suite; retired after the split has issued |
+| refactor proof (`make verify-split`) | `tests/refactor_proof` | the frozen reference copy of the forecaster and the differential suite, which accept only a pure move of its code; retired once such a move has issued, or at the first intentional change to the forecaster |
 
 CI (`ci.yml`) runs the lint, estimator, refactor-proof, platform and Flyte jobs on every pull
-request push, about half an hour of Actions minutes each time and more on a push to `main`, a
-planning figure until a run has been measured; the daily backup-and-alarm workflow draws on the
-same monthly allowance, so a month that runs out of minutes turns the alarm off with no signal in
-the repository ([`docs/operations.md`](docs/operations.md)). Hygiene decisions, stated as
-decisions: no installable package (the platform package is a plain directory at the root; Prefect
-reads a `pyproject.toml` from its working directory), no type checker, no SQL linter, no pre-commit;
-`requirements.txt` is unpinned; the exact versions the models were validated with are in
-`constraints.txt`. The reasons: [`docs/decisions.md`](docs/decisions.md).
+request push, an estimated half hour of Actions minutes each time and more on a push to `main`;
+the daily backup-and-alarm workflow draws on the same monthly allowance, so a month that runs out
+of minutes turns the alarm off with no signal in the repository
+([`docs/operations.md`](docs/operations.md)). Hygiene choices: no installable package (the
+platform package is a plain directory at the root; Prefect reads a `pyproject.toml` from its
+working directory), no type checker, no SQL linter, no pre-commit; `requirements.txt` is
+unpinned; the exact versions the models were validated with are in `constraints.txt`. The
+reasons: [`docs/decisions.md`](docs/decisions.md).
 
 <!-- forecaster-package:start -->
 <!-- forecaster-package:end -->

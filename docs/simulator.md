@@ -7,8 +7,11 @@ capacity factor and value factor is computed by dbt.
 ## Interface
 
 A resource is configuration. The portfolio is the `supply_resources` seed
-(`warehouse/seeds/supply_resources.csv`): add a row, run `make warehouse`, read
-`marts.rpt_supply_resource_yearly`. The four portfolio rows are 100 MWac single-axis-tracking PV
+(`warehouse/seeds/supply_resources.csv`): add a row at a site of the `weather_sites` seed, run
+`make warehouse`, read `marts.rpt_supply_resource_yearly`. A site whose weather is not yet under
+`lake/raw/resource_weather/` needs the weather ingest of [`operations.md`](operations.md) first,
+which requests every site a resource row names; without it the build stops with "no weather for
+site". The four portfolio rows are 100 MWac single-axis-tracking PV
 at Mojave and Desert Center and a 100 MW generic 80 m turbine fleet at Tehachapi and San
 Gorgonio, all priced at `TH_SP15_GEN-APND`.
 

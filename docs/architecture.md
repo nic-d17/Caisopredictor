@@ -527,7 +527,8 @@ The forecaster is characterised by three tiers with different lives.
 
 **Refactor proof** (`tests/refactor_proof`, `make verify-split`, CI job `refactor-proof`). It
 exists to accept one change, a pure move of `caiso_dam_estimator.py` into a package, and is
-deleted once that change has issued in production ([`operations.md`](operations.md)). Its
+deleted once that change has issued in production, or with the first intentional change to the
+forecaster if that comes first ([`operations.md`](operations.md)). Its
 oracle is `reference/caiso_dam_estimator_9fd8376.py`, a byte-identical copy of the forecaster as
 it issues today; the copy is never imported under the production name. `proof_verify.py` proves
 that the root script plus the package is a pure move of that copy: every function and constant
@@ -575,7 +576,7 @@ workflow `rehearse-issue` runs the real thing on a pull request in the afternoon
 
 `scripts/acceptance.sh` is the release check, run by hand before a merge (`make acceptance`); no
 workflow runs it. On a `git archive` export of `HEAD` it repeats the steps of the `platform` CI
-job but the static docs, with the lint added and the whole default test tree in place of the
+job except the static docs, with the lint added and the whole default test tree in place of the
 platform tier: `git init` in a temp directory, then the lint, `make test-all`,
 `make warehouse`, `make dbt-parse`, `make test-warehouse` (both builds), a second
 `make warehouse` (the warehouse is rebuilt from files, so it must also pass), the `simulate`
