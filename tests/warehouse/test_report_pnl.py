@@ -3,8 +3,11 @@ rows exist with a value, and a baseline exactly when the catalog names one, on b
 baseline strategy is never read against itself and the rows that are zero by construction are
 not published; an `always_supply` history row can be a headline only when its settled days cover
 the window and none is provisional; the per-kW-year figure is published on full calendar years
-alone; and the model stays a model (under 200 lines). Every assertion is a property of the
-build it runs on."""
+alone; the live delivery days the README names are the days the live rows rest on; and the
+model stays a model (under 200 lines). Every assertion is a property of the build it runs on."""
+
+import re
+from datetime import date, timedelta
 
 import pytest
 
@@ -17,6 +20,9 @@ BOTH_BUILDS = pytest.mark.parametrize("fixture", ["warehouse", "warehouse_steady
 MODEL_FILE = (
     REPO_ROOT / "warehouse" / "models" / "marts" / "reporting" / "rpt_published_metrics.sql"
 )
+README = REPO_ROOT / "README.md"
+LIVE_WINDOW = "live_2026q3"
+DATE_RANGE = re.compile(r"(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})")
 PNL_SECTIONS = ("storage", "trading")
 WINDOW_COLUMNS = ["window_id", "n_days", "n_days_in_window", "first_date", "last_date"]
 # Zero by construction for a price taker that bids every hour: no selection, no hour pattern of
@@ -31,6 +37,47 @@ def _metrics(build, where: str):
 
 def _strategy_of(metric_id: str, strategies: set[str]) -> str | None:
     return next((p for p in metric_id.split(".") if p in strategies), None)
+
+
+def _readme_live_days() -> list[str]:
+    """The delivery days the README's forecast-skill paragraph names, "A to B" read as every
+    day from A to B."""
+    text = README.read_text()
+    start = text.index("**Forecast skill.**")
+    paragraph = text[start : text.index("\n\n", start)]
+    days: set[str] = set()
+    for first, last in DATE_RANGE.findall(paragraph):
+        d = date.fromisoformat(first)
+        while d <= date.fromisoformat(last):
+            days.add(d.isoformat())
+            d += timedelta(days=1)
+    days |= set(re.findall(r"\d{4}-\d{2}-\d{2}", DATE_RANGE.sub(" ", paragraph)))
+    return sorted(days)
+
+
+@BOTH_BUILDS
+def test_the_live_days_the_readme_names_are_the_days_the_live_rows_rest_on(request, fixture):
+    """The README names the delivery days of the live record. Inside the live window they are
+    the settled live position-days of the storage and the trading book of record, and the days
+    of the one-day-ahead live forecast that the skill rows score."""
+    build = request.getfixturevalue(fixture)
+    windows = read_seed("evaluation_windows").set_index("window_id")
+    start, end = (str(windows.loc[LIVE_WINDOW, c])[:10] for c in ("start_date", "end_date"))
+    named = _readme_live_days()
+    assert named
+    in_window = f"opr_date between date '{start}' and date '{end}'"
+    for strategy in ("model_p50", "band_fade_k100"):
+        days = build.query(
+            "select distinct cast(opr_date as varchar) as d from marts.fct_pnl_daily"
+            f" where strategy_id = '{strategy}' and forecast_source = 'live'"
+            f" and settlement_status = 'settled' and {in_window} order by 1"
+        )
+        assert days["d"].tolist() == named, strategy
+    scored = build.query(
+        "select cast(opr_date as varchar) as d from marts.fct_forecast_error_daily"
+        f" where forecast_source = 'live' and horizon_days = 1 and {in_window} order by 1"
+    )
+    assert scored["d"].tolist() == named
 
 
 @BOTH_BUILDS

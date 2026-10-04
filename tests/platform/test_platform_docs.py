@@ -1,11 +1,13 @@
 """The README and the docs pages as published artefacts: the results block is what the renderer
-produces from the committed results.json and quotes no number outside it; the Prefect setup
-commands of the Scheduling section are intact; the forecaster-package block is filled exactly
-when the package exists; every relative link resolves; the phrases that would over-claim are
-absent; the decisions page is a table of at least ten rows. Offline, reads the tree only."""
+produces from the committed results.json and quotes no number outside it; the live record the
+prose states is the one every live row of results.json rests on; the Prefect setup commands of
+the Scheduling section are intact; the forecaster-package block is filled exactly when the
+package exists; every relative link resolves; the phrases that would over-claim are absent; the
+decisions page is a table of at least ten rows. Offline, reads the tree only."""
 
 import json
 import re
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -44,6 +46,12 @@ DATE_TOKEN = re.compile(r"\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?")
 NUMBER_TOKEN = re.compile(r"\d[\d,]*(?:\.\d+)?")
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 
+LIVE_WINDOW = "live_2026q3"
+LIVE_PARAGRAPH = "**Forecast skill.**"
+LIVE_COUNT = re.compile(r"rest on (\d+) forecasts")
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+DATE_RANGE = re.compile(r"(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})")
+
 
 def _block(text: str, start: str, end: str) -> str:
     i, j = text.find(start), text.find(end)
@@ -57,6 +65,24 @@ def _tokens(text: str) -> set[str]:
     dates = set(DATE_TOKEN.findall(text))
     rest = DATE_TOKEN.sub(" ", text)
     return dates | set(NUMBER_TOKEN.findall(rest))
+
+
+def _paragraph(text: str, lead: str) -> str:
+    start = text.index(lead)
+    end = text.find("\n\n", start)
+    return text[start:] if end < 0 else text[start:end]
+
+
+def _named_days(text: str) -> list[str]:
+    """The ISO dates a sentence names, each "A to B" read as every day from A to B."""
+    days: set[str] = set()
+    for first, last in DATE_RANGE.findall(text):
+        d, end = date.fromisoformat(first), date.fromisoformat(last)
+        while d <= end:
+            days.add(d.isoformat())
+            d += timedelta(days=1)
+    days |= set(ISO_DATE.findall(DATE_RANGE.sub(" ", text)))
+    return sorted(days)
 
 
 @pytest.fixture(scope="module")
@@ -109,6 +135,26 @@ def test_every_number_in_the_results_block_comes_from_results_json(readme, resul
             shown |= _tokens(re.sub(r"`[^`]*`", " ", line))
     assert shown, "the results block shows no number"
     assert shown <= allowed, f"numbers not traceable to results.json: {sorted(shown - allowed)}"
+
+
+def test_the_live_record_the_prose_states_is_the_one_every_live_row_rests_on(readme, results):
+    """Outside the block the README states the live record's size and names its delivery days,
+    so that a reader sees how short and gappy it is. Every live-window row of results.json rests
+    on the same days; the count the prose states and the days it names are those days (their
+    number, first and last), and every named day lies inside the window."""
+    rows = [m for m in results["metrics"] if m["window_id"] == LIVE_WINDOW]
+    assert rows
+    spans = {(m["n_days"], m["first_date"], m["last_date"]) for m in rows}
+    assert len(spans) == 1, f"live rows on different day sets: {sorted(spans)}"
+    ((n_days, first, last),) = spans
+    paragraph = _paragraph(readme, LIVE_PARAGRAPH)
+    count = LIVE_COUNT.search(paragraph)
+    assert count, f"{LIVE_PARAGRAPH} paragraph states no live count"
+    assert int(count.group(1)) == n_days
+    days = _named_days(paragraph)
+    assert len(days) == n_days and days[0] == first and days[-1] == last, days
+    (window,) = [w for w in results["windows"] if w["window_id"] == LIVE_WINDOW]
+    assert all(window["start_date"] <= d <= window["end_date"] for d in days)
 
 
 def test_prefect_setup_commands_are_present_verbatim(readme):

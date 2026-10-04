@@ -51,16 +51,18 @@ with the row in `rpt_published_metrics`.
   GHG indices as published by the issue morning, the two-day-ahead load forecast and the day-ahead
   renewable forecast as the archive holds them, the issue day's outage report, and the seam rule
   for forecast-vintage weather.
-- Live rows are the production record; the two files issued before provenance stamps existed and
-  the files stamped after the deadline are excluded from the live rows and from the books, which
-  is stricter than the forecaster's own scorecard.
+- Live rows are the production issues that count as positions: complete, time-stamped files
+  issued the day before delivery and before the deadline, on the days of the live window that
+  have one. The two files written before issue stamps existed and the files stamped after the
+  deadline are excluded from the live rows and from the books, which is stricter than the
+  forecaster's own scorecard, and no issue for a day after the window's end is quoted.
 - The per-kW-year figure of the storage book exists on full calendar years only, and uses 365 days
   even in a leap year, the definition `battery_sim.summarize` uses.
 
 ## Platform
 
-- The platform refresh is a daily batch after the bid deadline; the daily PnL table gains a
-  `pending` position-day every morning and settles it as prices arrive.
+- The platform refresh is a daily batch after the bid deadline; each morning issue adds a
+  `pending` position-day to the daily PnL table, which settles as its prices arrive.
 - The forecaster's nine input caches are written by the forecast loop on the issue path; the
   platform audits them and can neither repair nor re-fetch them.
 - The Flyte workflows run by local execution (`pyflyte run`, and the `flyte` CI job). They have

@@ -1,7 +1,7 @@
 # Architecture
 
-The repository holds a day-ahead price forecaster that issues in production before the 10:00 PT
-bid deadline, and the data platform around it: a DuckDB warehouse built by dbt from committed
+The repository holds a day-ahead price forecaster scheduled in production to issue before the
+10:00 PT bid deadline, and the data platform around it: a DuckDB warehouse built by dbt from committed
 files, fact builders in Python, simulated books settled in SQL, and the reports whose numbers the
 README quotes. This page is the system and the data model; `warehouse/README.md` is the operating
 manual of the dbt project, [`pnl.md`](pnl.md) the books, [`simulator.md`](simulator.md) the
@@ -570,9 +570,10 @@ workflow `rehearse-issue` runs the real thing on a pull request in the afternoon
 
 ### The clean-export acceptance
 
-`scripts/acceptance.sh` is the release check, run by hand before a merge; it repeats on a
-`git archive` export of `HEAD` what the `platform` CI job runs on a fresh checkout, plus the
-whole default test tree: `git init` in a temp directory, then the lint, `make test-all`,
+`scripts/acceptance.sh` is the release check, run by hand before a merge (`make acceptance`); no
+workflow runs it. On a `git archive` export of `HEAD` it repeats the steps of the `platform` CI
+job but the static docs, with the lint added and the whole default test tree in place of the
+platform tier: `git init` in a temp directory, then the lint, `make test-all`,
 `make warehouse`, `make dbt-parse`, `make test-warehouse` (both builds), a second
 `make warehouse` (the warehouse is rebuilt from files, so it must also pass), the `simulate`
 command, `make report-check catalog-check`, and finally the assertion that the tree is clean

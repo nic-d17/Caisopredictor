@@ -1,11 +1,11 @@
 # CAISO SP15 day-ahead price forecaster and data platform
 
-A day-ahead price forecaster for the CAISO SP15 trading hub that issues a P10/P50/P90 curve before
-the 10:00 PT bid deadline, in production, and the data platform built around it: a DuckDB
-warehouse that dbt builds from the committed files, three simulated books (virtual bids, a
+A day-ahead price forecaster for the CAISO SP15 trading hub, scheduled in production to issue a
+P10/P50/P90 curve before the 10:00 PT bid deadline, and the data platform built around it: a
+DuckDB warehouse that dbt builds from the committed files, three simulated books (virtual bids, a
 battery, hypothetical solar and wind) settled in SQL into one ledger and one daily PnL table, a
 renewable resource simulator, and Prefect and Flyte orchestration. Python 3.12 or 3.13 is required
-for every command below (the pinned wheels exist for no other version).
+for every command below; the pinned numpy and scipy have no wheels for 3.11 or older.
 
 ## Results
 
@@ -37,14 +37,15 @@ from the `evaluation_windows` seed; the full table is [`docs/results.md`](docs/r
 windows: `cy*` are calendar years of price history; `oos_*` are out-of-sample replay windows,
 forecasts reconstructed from archived inputs through the forecaster's own CLI, of which
 `oos_all` is every replay day and `oos_pristine` the part no model or layer decision has seen;
-`live_2026q3` is the production record. A position-day moves `pending -> provisional -> settled`
-as its prices are published and confirmed; every day of a closed window is `settled`, and the
-platform refresh that advances a day is a daily batch.
+`live_2026q3` holds the forecasts production issued before the deadline for its delivery days,
+which cover only some of them (the days column). A position-day moves `pending -> provisional ->
+settled` as its prices are published and confirmed; every day of a closed window is `settled`,
+and the platform refresh that advances a day is a daily batch.
 
-**Storage.** The battery book is where the dollars are and where the forecast matters least: the
-forecast-driven schedule captures most of what perfect foresight earns, but so does the same
-schedule run on yesterday's prices (the baseline column), and on both rows yesterday's prices
-capture more. That holds on every replay window after the training date and on the live window
+**Storage.** The battery book is where the forecast matters least: the forecast-driven schedule
+(`model_p50`, the daily LP committed on the forecast P50) captures most of what perfect foresight
+earns, but so does the same schedule run on yesterday's prices (the baseline column), and on both
+rows yesterday's prices capture more. That holds on every replay window after the training date and on the live window
 ([`docs/results.md`](docs/results.md)); the forecast's replay advantage is confined to
 `oos_selection`, the window that selected the model, and to `oos_all`, which contains it.
 Day-ahead-only arbitrage for a four-hour battery rides the daily price shape, which is stable;
@@ -54,7 +55,8 @@ two full calendar years, for every strategy including the perfect-foresight ceil
 `docs/results.md`.
 
 **Trading.** The virtual-bid book is a mechanism demonstration on the replay and live days the
-table shows, 1 MW paper positions at the hub before fees and uplift. The rule: every hour, 1 MW
+table shows, 1 MW paper positions at the hub before fees and uplift (`gross` in the labels is the
+scenario without fees; `docs/results.md` adds net PnL under an assumed fee haircut). The rule: every hour, 1 MW
 of virtual supply offered at the forecast P90 and 1 MW of virtual demand bid at the P10; `k`
 scales both limits between the P50 and the band edges (`k100` is the full band, the book of
 record; `k050` and `k000` are sensitivities), and the naive band is the empirical P10/P90 of the
@@ -65,15 +67,21 @@ the two terms taken out, so the three `oos_all` rows sum to gross PnL. Both t-st
 below 2: the selection result is a null, which is what a day-ahead price forecast that is not a
 spread forecast should give. Nothing is annualised or scaled by MW.
 
-**Supply.** Hub-priced, day-ahead-settled simulated plants on full calendar years only. The shape
-value factor belongs to the resource's shape (the same for both strategies); the realized price per
-potential MWh is the strategy's figure, next to the flat day-ahead price.
+**Supply.** Hub-priced, day-ahead-settled simulated plants on full calendar years only. The rows
+are the book of record, `curtail_negative`, which delivers unless the day-ahead price is negative
+(`must_run`, which delivers at any price, is on `docs/results.md`). The shape value factor belongs
+to the resource's shape (the same for both strategies); the realized price per potential MWh is
+the strategy's figure, next to the flat day-ahead price.
 
-**Forecast skill.** The live record is 16 pre-deadline issues inside `live_2026q3`, with long gaps
-(the row shows its real span); nothing after the window's end is quoted. The P50 beats yesterday's
-price at horizon 1 on the live and the pristine replay rows; on the horizon curve in
-`docs/results.md` the far bundle loses to yesterday's price at every horizon from 2 to 7. The
-platform line counts dbt data tests, not the pytest tiers.
+**Forecast skill.** The live rows rest on 16 forecasts, the ones production issued before the
+deadline for delivery days 2026-07-07, 2026-07-08, 2026-07-13, 2026-08-09, 2026-08-10 and
+2026-08-16 to 2026-08-26: a short record with long gaps. Only a complete, time-stamped file
+issued the day before delivery and before the deadline counts; the forecaster's own
+`forecasts/scorecard.csv` also scores files that do not, and nothing issued for a day after the
+window's end is quoted. `k1` in the labels is that one-day-ahead forecast, the one the books use.
+The P50 beats yesterday's price at horizon 1 on the live and the pristine replay rows; on the
+horizon curve in `docs/results.md` the far bundle loses to yesterday's price at every horizon
+from 2 to 7. The platform line counts dbt data tests, not the pytest tiers.
 
 ## Architecture
 
