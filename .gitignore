@@ -4,3 +4,6 @@ __pycache__/
 
 daily_loop.log
 daily_loop.launchd.err
+
+# raw NBA odds archive download (14MB; the derived games.csv is committed instead)
+data/nba/sbr_archive.json

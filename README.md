@@ -1,5 +1,8 @@
 # CAISO DAM Price Estimator (weather-driven)
 
+> This repo also contains an NBA betting edge finder (`nba_edge.py`) — see
+> [README_NBA.md](README_NBA.md).
+
 Estimates hourly CAISO day-ahead market (DAM) LMPs at a trading hub from weather forecasts. Outputs a P10/P50/P90 price curve for any date within the ~16 day weather horizon, as a table, CSV, and chart.
 
 ## Why weather
