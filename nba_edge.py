@@ -75,7 +75,7 @@ PLAYOFF_START = {
 }
 
 ELO_K = 20.0
-ELO_HOME_ADV = 65.0
+ELO_PER_POINT = 28.0  # Elo points per point of scoring margin
 ELO_MEAN = 1505.0
 ELO_CARRY = 0.75
 
@@ -83,7 +83,8 @@ GAME_COLS = ["date", "season", "playoff", "neutral", "home", "away", "home_pts",
              "away_pts", "ml_home", "ml_away", "sp_home", "sp_home_odds",
              "sp_away_odds", "total", "over_odds", "under_odds", "source", "event_id"]
 
-FEATS_WIN = ["elo_diff", "rest_h", "rest_a", "b2b_h", "b2b_a", "form_diff", "playoff"]
+FEATS_WIN = ["elo_diff", "hca", "rest_h", "rest_a", "b2b_h", "b2b_a", "form_diff",
+             "playoff"]
 FEATS_TOT = ["pace_h", "pace_a", "elo_sum", "rest_h", "rest_a", "b2b_h", "b2b_a",
              "league_ma", "playoff"]
 
@@ -224,7 +225,7 @@ def settle(side, dec, margin, total, sp_home=None, line=None):
 
 # ---------------------------------------------------------------- data: archive
 
-def fetch_sbr(force=False):
+def fetch_sbr(force=False, verbose=True):
     DATA.mkdir(parents=True, exist_ok=True)
     cache = DATA / "sbr_archive.json"
     if force or not cache.exists():
@@ -280,8 +281,9 @@ def fetch_sbr(force=False):
             "source": "sbr", "event_id": "",
         })
     df = pd.DataFrame(rows)[GAME_COLS]
-    print(f"archive: {len(df)} games, seasons {df.season.min()}-{df.season.max()}, "
-          f"{dropped} corrupt rows dropped")
+    if verbose:
+        print(f"archive: {len(df)} games, seasons {df.season.min()}-{df.season.max()}, "
+              f"{dropped} corrupt rows dropped")
     return df
 
 
@@ -498,7 +500,7 @@ def fetch_espn_odds(games, verbose=True, limit=None):
 
 def build_dataset(verbose=True):
     """Merge archive + ESPN into data/nba/games.csv (canonical table)."""
-    sbr = fetch_sbr()
+    sbr = fetch_sbr(verbose=verbose)
     eg = fetch_espn_games(verbose=verbose)
     eo = fetch_espn_odds(eg, verbose=verbose)
     eg = eg.merge(eo.drop(columns=["provider"], errors="ignore"), on="event_id", how="left")
@@ -545,6 +547,7 @@ class FeatureEngine:
         self.logs = {}        # team -> deque of (margin, pts_for, pts_against)
         self.last_date = {}   # team -> date of last game
         self.league_ma = 200.0  # EWMA of game totals (era pace drift)
+        self.hca_ma = 2.8       # EWMA of home margin (home-court advantage drift)
 
     def _roll(self, team, season):
         if team not in self.elo:
@@ -581,7 +584,7 @@ class FeatureEngine:
         self._roll(away, season)
         eh = self.elo.setdefault(home, 1500.0)
         ea = self.elo.setdefault(away, 1500.0)
-        hadv = 0.0 if neutral else ELO_HOME_ADV
+        hadv = 0.0 if neutral else self.hca_ma * ELO_PER_POINT
         rest_h, rest_a = self._rest(home, date), self._rest(away, date)
         return {
             "elo_h": eh, "elo_a": ea,
@@ -591,11 +594,12 @@ class FeatureEngine:
             "form_diff": self._form(home) - self._form(away),
             "pace_h": self._pace(home), "pace_a": self._pace(away),
             "league_ma": self.league_ma, "playoff": float(playoff),
+            "hca": 0.0 if neutral else self.hca_ma,
         }
 
     def update(self, date, season, home, away, home_pts, away_pts, neutral):
         eh, ea = self.elo[home], self.elo[away]
-        hadv = 0.0 if neutral else ELO_HOME_ADV
+        hadv = 0.0 if neutral else self.hca_ma * ELO_PER_POINT
         margin = home_pts - away_pts
         exp_h = 1.0 / (1.0 + 10.0 ** (-(eh - ea + hadv) / 400.0))
         winner_diff = (eh - ea + hadv) if margin > 0 else (ea - eh - hadv)
@@ -608,6 +612,8 @@ class FeatureEngine:
         self.last_date[home] = date
         self.last_date[away] = date
         self.league_ma += 0.005 * ((home_pts + away_pts) - self.league_ma)
+        if not neutral:
+            self.hca_ma += 0.002 * (margin - self.hca_ma)
 
 
 def compute_features(games, return_engine=False):
@@ -686,6 +692,54 @@ def walk_forward(feats, min_train_seasons=3, verbose=False):
     return pd.concat(out, ignore_index=True)
 
 
+def fit_blend_weights(preds):
+    """Information content of the model beyond the closing line, per market.
+
+    Finds w minimizing log-loss of w*p_model + (1-w)*p_market on walk-forward
+    predictions. w=0 means the market already contains everything the model
+    knows (betting raw disagreements then just pays vig); w>0 is the fraction
+    of the model's opinion that is real signal. Scan uses these to shrink
+    edges before any bet is flagged."""
+    eps = 1e-9
+    out = {}
+
+    def best_w(p, q, y):
+        best = (np.inf, 0.0)
+        for w in np.arange(0.0, 1.01, 0.05):
+            b = np.clip(w * p + (1 - w) * q, eps, 1 - eps)
+            ll = -np.mean(y * np.log(b) + (1 - y) * np.log(1 - b))
+            if ll < best[0]:
+                best = (ll, round(float(w), 2))
+        return best[1]
+
+    q = market_prob_home(preds)
+    ok = ~np.isnan(q)
+    if ok.sum() > 500:
+        d = preds[ok]
+        out["ml"] = best_w(d.p_home.values, q[ok], d.home_win.values)
+
+    m = preds.sp_home.notna() & preds.sp_home_odds.notna() & preds.sp_away_odds.notna()
+    d = preds[m & (preds.margin + preds.sp_home != 0)]
+    if len(d) > 500:
+        pc = np.array([spread_cover_probs(mm, s, l)
+                       for mm, s, l in zip(d.mu_margin, d.sigma_m, d.sp_home)])
+        p_cond = pc[:, 0] / (1 - pc[:, 1])
+        qq = np.array([devig_proportional(a, b)[0]
+                       for a, b in zip(d.sp_home_odds, d.sp_away_odds)])
+        out["spread"] = best_w(p_cond, qq, (d.margin + d.sp_home > 0).astype(int).values)
+
+    m = preds.total.notna() & preds.over_odds.notna() & preds.under_odds.notna()
+    d = preds[m & (preds.total_pts != preds.total)]
+    if len(d) > 500:
+        po = np.array([total_over_probs(mm, s, l)
+                       for mm, s, l in zip(d.mu_total, d.sigma_t, d.total)])
+        p_cond = po[:, 0] / (1 - po[:, 1])
+        qq = np.array([devig_proportional(a, b)[0]
+                       for a, b in zip(d.over_odds, d.under_odds)])
+        out["total"] = best_w(p_cond, qq, (d.total_pts > d.total).astype(int).values)
+    return out
+
+
 def market_prob_home(df):
     """De-vigged home win probability from closing moneylines (NaN where missing)."""
     q = np.full(len(df), np.nan)
@@ -741,8 +795,17 @@ def cmd_train(args):
         print(f"  {bk / 10:.1f}-{bk / 10 + .1:.1f}  n={m.sum():5d}  "
               f"pred {p[m].mean():.3f}  observed {y[m].mean():.3f}")
 
+    blend = fit_blend_weights(preds)
+    print("\ninformation beyond the closing line (blend weight w; 0 = none, "
+          "1 = ignore market):")
+    for mk, w in blend.items():
+        print(f"  {mk:7s} w = {w:.2f}")
+    if all(w == 0 for w in blend.values()):
+        print("  -> the market already prices everything this model knows; scan "
+              "will flag no bets until the model improves (see README_NBA.md)")
+
     bundle = fit_models(feats)
-    bundle.update({"feats_win": FEATS_WIN, "feats_tot": FEATS_TOT,
+    bundle.update({"feats_win": FEATS_WIN, "feats_tot": FEATS_TOT, "blend": blend,
                    "trained_through": str(games.date.max()),
                    "n_games": int(len(feats)),
                    "created": dt.datetime.now(ET).isoformat(timespec="seconds")})
@@ -823,7 +886,7 @@ def cmd_backtest(args):
     print("computing walk-forward predictions ...")
     preds = walk_forward(feats)
     if not args.include_playoffs:
-        preds = preds[~preds.playoff]
+        preds = preds[preds.playoff == 0]
     if args.seasons:
         lo = int(args.seasons.split("-")[0])
         hi = int(args.seasons.split("-")[1]) if "-" in args.seasons else 9999
@@ -896,6 +959,14 @@ def cmd_backtest(args):
         print(f"\nbaseline (bet every home ML, no model): n={len(bh)} "
               f"ROI {bh.pnl_flat.mean():+.2%}   <- the vig you must out-model")
 
+    blend = fit_blend_weights(preds)
+    print(f"\ncalibrated blend weights (information beyond the close): "
+          + ", ".join(f"{k} {v:.2f}" for k, v in blend.items()))
+    if all(w == 0 for w in blend.values()):
+        print("  -> w=0 across markets: the ROI above is the measured cost of "
+              "betting raw model-market disagreement. There is no edge to act "
+              "on until the model carries information the close does not.")
+
     print("\nedge-threshold sweep (flat ROI; pick thresholds from a priori "
           "reasoning, not from this table - it is shown to expose sensitivity):")
     print(f"  {'min_edge':>8} | " + " | ".join(f"{m:>18}" for m in markets))
@@ -944,6 +1015,12 @@ def cmd_scan(args):
     if not bundle_path.exists():
         sys.exit("no model bundle: run `python nba_edge.py train` first")
     bundle = joblib.load(bundle_path)
+    blend = bundle.get("blend", {})
+    if blend:
+        print("edge shrinkage in effect (blend weights: "
+              + ", ".join(f"{k} {v:.2f}" for k, v in blend.items())
+              + "); 'edge' below is the calibrated edge, 'edge_raw' the model's "
+              "unshrunk disagreement with the market")
 
     if not args.no_fetch:
         build_dataset(verbose=False)
@@ -989,8 +1066,8 @@ def cmd_scan(args):
                 "book": (odds or {}).get("provider", "-")}
         if odds is None:
             recs.append({**base, "market": "-", "side": "no odds posted", "odds": "",
-                         "p_model": np.nan, "q_market": np.nan, "edge": np.nan,
-                         "ev": np.nan, "stake": 0.0})
+                         "p_model": np.nan, "q_market": np.nan, "edge_raw": np.nan,
+                         "edge": np.nan, "ev": np.nan, "stake": 0.0})
             continue
         sides = []
         if not (np.isnan(odds["ml_home"]) or np.isnan(odds["ml_away"])):
@@ -1015,13 +1092,17 @@ def cmd_scan(args):
                        1 - po - pp, pp, qu * (1 - pp))]
         for market, side, am, pm, pp, qm in sides:
             dec = american_to_decimal(am)
-            edge = pm - qm
-            ev_u = ev_per_unit(pm, dec, pp)
-            f_k = min(args.kelly_mult * kelly_fraction(pm / max(1e-9, 1 - pp), dec),
+            # shrink the model toward the market by the trained blend weight:
+            # only information the close does not already hold counts as edge
+            w = blend.get(market, 1.0)
+            pb = w * pm + (1 - w) * qm
+            ev_u = ev_per_unit(pb, dec, pp)
+            f_k = min(args.kelly_mult * kelly_fraction(pb / max(1e-9, 1 - pp), dec),
                       args.kelly_cap)
             recs.append({**base, "market": market, "side": side, "odds": f"{am:+.0f}",
                          "p_model": round(pm, 3), "q_market": round(qm, 3),
-                         "edge": round(edge, 4), "ev": round(ev_u, 4),
+                         "edge_raw": round(pm - qm, 4), "edge": round(pb - qm, 4),
+                         "ev": round(ev_u, 4),
                          "stake": round(f_k * args.bankroll, 2)})
 
     df = pd.DataFrame(recs)
@@ -1034,8 +1115,8 @@ def cmd_scan(args):
         if len(show):
             print("\n" + show.drop(columns=["p_home"]).to_string(index=False))
         else:
-            print("\nno edges pass the filters today (this is the normal case; "
-                  "rerun with --all to see every market)")
+            print("\nno calibrated edges pass the filters today (the normal, "
+                  "honest case; rerun with --all to see every market)")
     OUT.mkdir(exist_ok=True)
     out = OUT / f"nba_edges_{today.strftime('%Y%m%d')}.csv"
     df.to_csv(out, index=False)
@@ -1085,7 +1166,8 @@ def cmd_selftest(args):
 
     eng = FeatureEngine()
     f1 = eng.pregame(dt.date(2020, 1, 1), 2019, "BOS", "NYK", False, False)
-    check("initial elo diff = home adv", abs(f1["elo_diff"] - ELO_HOME_ADV) < 1e-9)
+    check("initial elo diff = home adv",
+          abs(f1["elo_diff"] - eng.hca_ma * ELO_PER_POINT) < 1e-9)
     eng.update(dt.date(2020, 1, 1), 2019, "BOS", "NYK", 110, 100, False)
     total_elo = eng.elo["BOS"] + eng.elo["NYK"]
     check("elo zero-sum", abs(total_elo - 3000.0) < 1e-9)
@@ -1123,7 +1205,7 @@ def cmd_selftest(args):
         "rest_a": rng.integers(1, 5, n).astype(float),
         "b2b_h": 0.0, "b2b_a": 0.0, "form_diff": rng.normal(0, 3, n),
         "pace_h": rng.normal(220, 5, n), "pace_a": rng.normal(220, 5, n),
-        "league_ma": 220.0, "playoff": 0.0,
+        "league_ma": 220.0, "playoff": 0.0, "hca": 2.8,
     })
     synth["margin"] = synth.elo_diff / 28 + rng.normal(0, 12, n)
     synth["total_pts"] = (synth.pace_h + synth.pace_a) / 2 + rng.normal(0, 18, n)

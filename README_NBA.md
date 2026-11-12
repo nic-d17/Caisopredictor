@@ -5,6 +5,14 @@ model's probability beats the de-vigged market probability — sized with fracti
 so that, across a high volume of small edges, the reward/risk profile is favorable.
 Covers three markets per game: moneyline, point spread, and game total.
 
+**The shipped verdict** (see [RESULTS_NBA.md](RESULTS_NBA.md)): over 15,600 out-of-sample
+games this model carries **zero information beyond the closing line** (optimal
+model/market blend weight w = 0.00 in all three markets), and betting its raw
+disagreements would have lost 5% per bet — worse than betting blind. The pipeline
+measures this honestly and the scanner therefore flags nothing until the model improves.
+What you have here is the measurement instrument every serious betting operation needs
+*before* money moves, plus the roadmap for where a real edge would have to come from.
+
 ## Read this first: what an "edge" really is
 
 A sportsbook price is not a fair price. A -110/-110 spread implies 52.4% + 52.4% = 104.8%
@@ -86,11 +94,18 @@ For every game and market, both sides are priced:
 
 - model probability `p` (with push probability on integer lines),
 - market fair probability `q` after proportional de-vig,
-- **edge** `p − q`, and **EV per unit** at the actual price.
+- raw edge `p − q`, and — the number that gates bets — the **calibrated edge**.
 
-A bet is placed when edge ≥ threshold (default 3%), EV ≥ 1%, and the price is inside
+Raw model-market disagreement is not edge: a model that is wrong more often than the
+market shows *huge* raw edges exactly when it is most wrong. So `train` fits, per market,
+the blend weight `w` that maximizes out-of-sample likelihood of `w·p + (1−w)·q`, and
+`scan` shrinks every probability by it before computing edge, EV and stakes. `w` is the
+measured fraction of the model's opinion that is real signal; with the current feature
+set it is 0.00 (see RESULTS_NBA.md), so nothing gets flagged — by design.
+
+When calibrated edge clears the threshold (default 3%), EV ≥ 1%, and the price is inside
 1.30–4.50 decimal (no heavy favorites, no longshots — both ends are where model error and
-market bias hurt most). Stakes are **0.25× Kelly, capped at 1.5% of bankroll per bet**.
+market bias hurt most), stakes are **0.25× Kelly, capped at 1.5% of bankroll per bet**.
 Full Kelly is a volatility machine; a quarter of it gives up ~25% of growth for ~4× less
 variance, which is what makes high volume survivable.
 
