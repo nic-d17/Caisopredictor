@@ -70,9 +70,12 @@ tagged as playoffs.
 
 Deliberately boring, because boring survives walk-forward:
 
-- **Ratings**: Elo with margin-of-victory multiplier (FiveThirtyEight-style), home-court
-  advantage, and 75% season-to-season carryover. Updated chronologically over all ~18k
-  games so there is no lookahead.
+- **Ratings**: Elo with margin-of-victory multiplier (FiveThirtyEight-style), adaptive
+  home-court advantage, and 75% season-to-season carryover — plus time-varying
+  offensive/defensive strengths, opponent-normalized with a forgetting factor (after
+  Cheng, Dade, Lipman & Mills, *Predicting the Betting Line in NBA Games*), which feed
+  expected-score features for the margin and especially the totals models. Everything is
+  updated chronologically over all ~19k games so there is no lookahead.
 - **Features**: Elo difference (incl. home court), rest days each side, back-to-back
   flags, last-10 scoring-margin form, rolling pace (for totals), league scoring
   environment (EWMA of totals — catches the 2011→2025 pace/offense drift), playoff flag.
@@ -151,6 +154,9 @@ are marked `PLAY`; `--all` shows every market. Saved to `forecasts/nba_edges_<da
    significant read on whether your bets have edge, long before PnL converges.
 5. Player props and alternate lines are softer markets than mainlines, but need
    player-level data this pipeline doesn't carry yet.
+6. **Per-game box scores (shooting splits).** Cheng et al. found effective FG% the stat
+   most correlated with scoring; their eFG%-based score regressions are the natural
+   upgrade to the O/D strength features once the fetch layer pulls team box scores.
 
 ## Reality check (please read)
 

@@ -1,4 +1,4 @@
-# NBA edge finder — shipped results (2026-11-11)
+# NBA edge finder — shipped results (2026-11-11, rev. with O/D strengths)
 
 Everything below is out-of-sample: models predicting season S were trained only on
 seasons strictly before S, and the betting simulation uses real closing lines.
@@ -38,10 +38,16 @@ something the close does not.
 
 | metric | model | closing line | always-home |
 |---|---|---|---|
-| win-prob log-loss | 0.6167 | **0.5944** | 0.6842 |
+| win-prob log-loss | 0.6168 | **0.5944** | 0.6842 |
 | win-prob Brier | 0.2142 | — | — |
 | margin MAE (pts) | 10.48 | **10.07** | — |
-| total MAE (pts) | 14.75 | **14.16** | — |
+| total MAE (pts) | 14.54 | **14.16** | — |
+
+The totals number includes the one feature upgrade adopted from Cheng, Dade, Lipman &
+Mills (below): time-varying opponent-normalized offensive/defensive strengths with a
+forgetting factor. It cut total MAE from 14.75 to 14.54 — about a third of the gap to
+the closing total — while leaving win-prob and margin accuracy unchanged (Elo already
+carries that signal) and the blend weights at zero.
 
 The model is well-calibrated (bucket-level predicted vs observed within ~2% everywhere,
 overall home bias +1.1%) and far better than naive baselines — it is simply not better
@@ -56,19 +62,44 @@ price 1.30-4.50 decimal; regular season 2014-15 → 2026-27; real closing lines
 
 | market | bets | win rate | flat ROI | 95% CI |
 |---|---|---|---|---|
-| all | 28,874 | 48.1% | **−5.02%** | −6.15% .. −3.83% |
-| moneyline | 7,815 | 43.7% | −4.95% | −7.53% .. −2.38% |
-| spread | 10,298 | 49.8% | −4.87% | −6.75% .. −3.08% |
-| total | 10,761 | 49.7% | −5.21% | −7.09% .. −3.37% |
+| all | 27,876 | 47.9% | **−5.26%** | −6.39% .. −4.05% |
+| moneyline | 7,785 | 43.9% | −4.63% | −7.22% .. −1.99% |
+| spread | 10,283 | 49.6% | −5.23% | −7.03% .. −3.43% |
+| total | 9,808 | 49.4% | −5.80% | −7.63% .. −3.91% |
 
 Blind-bet-every-home-moneyline baseline on the same games: **−3.94%** (the raw vig).
 Betting the model's disagreements did *worse* than betting blind, and the threshold sweep
-shows it monotonically worsening at higher "edge" cutoffs on spread/total (−6% to −7% at
-8%+): adverse selection in its purest form — **the more this model disagrees with the
-closing line, the more likely the line is right.** Every season of thirteen came out
-negative. A quarter-Kelly bankroll compounding those bets goes to ~zero; the equity
-curves are in `forecasts/nba_backtest_equity.png`, every simulated bet in
+worsens toward higher "edge" cutoffs on spread/total (−6.5% to −6.8% at 8%+): adverse
+selection in its purest form — **the more this model disagrees with the closing line,
+the more likely the line is right.** The spread cover rate is 49.6% against the 52.38%
+breakeven that −110 pricing demands. Every season of thirteen came out negative. A
+quarter-Kelly bankroll compounding those bets goes to ~zero; the equity curves are in
+`forecasts/nba_backtest_equity.png`, every simulated bet in
 `forecasts/nba_backtest_bets.csv`.
+
+## Related work: the same wall, measured independently
+
+Cheng, Dade, Lipman & Mills, *Predicting the Betting Line in NBA Games* (Stanford),
+attack the identical problem from box scores: 10 years of scraped per-game team stats,
+lasso-reduced features, bagged SVM/Naive Bayes classifiers, and — their centerpiece — a
+time-varying offensive/defensive strength model with a forgetting factor, normalized by
+opponent strength, predicting each team's score to derive a spread. Their findings match
+this pipeline's one for one:
+
+- ~68-69% win prediction accuracy (vs ESPN Accuscore's 70.3%); our calibrated
+  probabilities imply the same range.
+- Against the spread: **50-52.8% across validation schemes, below the 52.4% breakeven**
+  — "we are certainly not beating the requisite 52.4% prediction accuracy required to
+  enact a financially rewarding betting strategy." Ours: 49.6%.
+- Their scatter of lines vs outcomes shows the books "do a good job splitting their
+  predictions in half" — the graphical version of our w = 0 blend weight.
+- Their conclusion — the quality and complexity of the data, not the learner, is what
+  decides success — is the roadmap section below in different words.
+
+We adopted their O/D-strength idea directly (`od_margin`/`od_total` features,
+`OD_LAMBDA` forgetting factor in `nba_edge.py`), which produced the totals improvement
+above. Their eFG%-based scoring regressions are the natural next step once per-game box
+scores (shooting splits) are added to the fetch layer.
 
 ## What this buys you
 

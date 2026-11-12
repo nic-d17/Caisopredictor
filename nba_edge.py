@@ -78,15 +78,20 @@ ELO_K = 20.0
 ELO_PER_POINT = 28.0  # Elo points per point of scoring margin
 ELO_MEAN = 1505.0
 ELO_CARRY = 0.75
+# forgetting factor for time-varying offensive/defensive strengths
+# (opponent-normalized, after Cheng/Dade/Lipman/Mills, "Predicting the
+# Betting Line in NBA Games": strengths updated per game with decay,
+# each team's scoring judged relative to what the opponent usually allows)
+OD_LAMBDA = 0.95
 
 GAME_COLS = ["date", "season", "playoff", "neutral", "home", "away", "home_pts",
              "away_pts", "ml_home", "ml_away", "sp_home", "sp_home_odds",
              "sp_away_odds", "total", "over_odds", "under_odds", "source", "event_id"]
 
-FEATS_WIN = ["elo_diff", "hca", "rest_h", "rest_a", "b2b_h", "b2b_a", "form_diff",
-             "playoff"]
-FEATS_TOT = ["pace_h", "pace_a", "elo_sum", "rest_h", "rest_a", "b2b_h", "b2b_a",
-             "league_ma", "playoff"]
+FEATS_WIN = ["elo_diff", "hca", "od_margin", "rest_h", "rest_a", "b2b_h", "b2b_a",
+             "form_diff", "playoff"]
+FEATS_TOT = ["od_total", "pace_h", "pace_a", "elo_sum", "rest_h", "rest_a", "b2b_h",
+             "b2b_a", "league_ma", "playoff"]
 
 
 # ---------------------------------------------------------------- odds math
@@ -548,17 +553,24 @@ class FeatureEngine:
         self.last_date = {}   # team -> date of last game
         self.league_ma = 200.0  # EWMA of game totals (era pace drift)
         self.hca_ma = 2.8       # EWMA of home margin (home-court advantage drift)
+        self.off = {}           # team -> offensive strength (1.0 = league average)
+        self.dfn = {}           # team -> defensive strength (1.0 = league average;
+                                #         above 1 means concedes more than average)
 
     def _roll(self, team, season):
         if team not in self.elo:
             self.elo[team] = 1500.0
+            self.off[team] = 1.0
+            self.dfn[team] = 1.0
             self.logs[team] = deque(maxlen=15)
             self.team_season[team] = season
             return
         if self.team_season.get(team) != season:
-            # season turnover: regress rating to mean, reset form
+            # season turnover: regress ratings to mean, reset form
             self.elo[team] = ELO_CARRY * self.elo.get(team, 1500.0) \
                 + (1 - ELO_CARRY) * ELO_MEAN
+            self.off[team] = ELO_CARRY * self.off.get(team, 1.0) + (1 - ELO_CARRY)
+            self.dfn[team] = ELO_CARRY * self.dfn.get(team, 1.0) + (1 - ELO_CARRY)
             self.logs[team] = deque(maxlen=15)
             self.team_season[team] = season
 
@@ -579,6 +591,15 @@ class FeatureEngine:
         s = sum(pf + pa for _, pf, pa in lg)
         return (s + 5.0 * self.league_ma) / (len(lg) + 5.0)
 
+    def _expected_pts(self, home, away):
+        """Opponent-normalized score expectations from time-varying O/D
+        strengths: a team's scoring scales with its offense times what the
+        opponent's defense usually concedes."""
+        lg = self.league_ma / 2.0
+        exp_h = lg * self.off[home] * self.dfn[away]
+        exp_a = lg * self.off[away] * self.dfn[home]
+        return exp_h, exp_a
+
     def pregame(self, date, season, home, away, playoff, neutral):
         self._roll(home, season)
         self._roll(away, season)
@@ -586,9 +607,11 @@ class FeatureEngine:
         ea = self.elo.setdefault(away, 1500.0)
         hadv = 0.0 if neutral else self.hca_ma * ELO_PER_POINT
         rest_h, rest_a = self._rest(home, date), self._rest(away, date)
+        exp_h, exp_a = self._expected_pts(home, away)
         return {
             "elo_h": eh, "elo_a": ea,
             "elo_diff": eh - ea + hadv, "elo_sum": eh + ea,
+            "od_margin": exp_h - exp_a, "od_total": exp_h + exp_a,
             "rest_h": rest_h, "rest_a": rest_a,
             "b2b_h": float(rest_h <= 1), "b2b_a": float(rest_a <= 1),
             "form_diff": self._form(home) - self._form(away),
@@ -611,6 +634,15 @@ class FeatureEngine:
         self.logs.setdefault(away, deque(maxlen=15)).append((-margin, away_pts, home_pts))
         self.last_date[home] = date
         self.last_date[away] = date
+        # O/D strengths: judge each side's scoring against what the opponent's
+        # pre-game ratings said to expect, then decay (forgetting factor)
+        lg = self.league_ma / 2.0
+        oh, oa = self.off[home], self.off[away]
+        dh, da = self.dfn[home], self.dfn[away]
+        self.off[home] = OD_LAMBDA * oh + (1 - OD_LAMBDA) * home_pts / (lg * da)
+        self.off[away] = OD_LAMBDA * oa + (1 - OD_LAMBDA) * away_pts / (lg * dh)
+        self.dfn[home] = OD_LAMBDA * dh + (1 - OD_LAMBDA) * away_pts / (lg * oa)
+        self.dfn[away] = OD_LAMBDA * da + (1 - OD_LAMBDA) * home_pts / (lg * oh)
         self.league_ma += 0.005 * ((home_pts + away_pts) - self.league_ma)
         if not neutral:
             self.hca_ma += 0.002 * (margin - self.hca_ma)
@@ -958,6 +990,13 @@ def cmd_backtest(args):
         bh = base[base.side == "ml_home"]
         print(f"\nbaseline (bet every home ML, no model): n={len(bh)} "
               f"ROI {bh.pnl_flat.mean():+.2%}   <- the vig you must out-model")
+    sp = bets[bets.market == "spread"]
+    if len(sp):
+        nw = (sp.pnl_flat > 0).sum()
+        npush = (sp.pnl_flat == 0).sum()
+        print(f"spread cover rate {nw / max(1, len(sp) - npush):.1%} vs the 52.4% "
+              "breakeven at -110 (Cheng/Dade/Lipman/Mills hit the same wall at "
+              "50-52.8% with a box-score model)")
 
     blend = fit_blend_weights(preds)
     print(f"\ncalibrated blend weights (information beyond the close): "
@@ -1174,6 +1213,10 @@ def cmd_selftest(args):
     check("winner gains elo", eng.elo["BOS"] > 1500.0)
     f2 = eng.pregame(dt.date(2020, 1, 2), 2019, "BOS", "NYK", False, False)
     check("b2b flag set", f2["b2b_h"] == 1.0 and f2["rest_h"] == 1.0)
+    # 110-100 home win vs 100-expected: home offense and the share the away
+    # defense concedes both rise; the away offense scored exactly par
+    check("O/D strengths update", eng.off["BOS"] > 1.0 and eng.dfn["NYK"] > 1.0
+          and abs(eng.off["NYK"] - 1.0) < 1e-9 and f2["od_margin"] > 0)
 
     # no-leak: pregame features for game 2 must not depend on game 2's result
     eng_a, eng_b = FeatureEngine(), FeatureEngine()
@@ -1205,6 +1248,7 @@ def cmd_selftest(args):
         "rest_a": rng.integers(1, 5, n).astype(float),
         "b2b_h": 0.0, "b2b_a": 0.0, "form_diff": rng.normal(0, 3, n),
         "pace_h": rng.normal(220, 5, n), "pace_a": rng.normal(220, 5, n),
+        "od_margin": rng.normal(0, 4, n), "od_total": rng.normal(220, 8, n),
         "league_ma": 220.0, "playoff": 0.0, "hca": 2.8,
     })
     synth["margin"] = synth.elo_diff / 28 + rng.normal(0, 12, n)
