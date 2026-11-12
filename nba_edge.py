@@ -421,17 +421,23 @@ def parse_odds_items(items):
         if np.isnan(ml_h) or np.isnan(ml_a):
             ml_h = parse_american(h.get("moneyLine"))
             ml_a = parse_american(a.get("moneyLine"))
+        # some seasons store the spread PRICE in close.pointSpread, so validate
+        # the magnitude and fall back to the top-level line fields
         sp_h = parse_line((hc.get("pointSpread") or {}).get("american"))
-        if np.isnan(sp_h):
+        if np.isnan(sp_h) or abs(sp_h) > 35:
             sp_h = parse_line(it.get("spread"))  # top-level spread is the home line
+        if not np.isnan(sp_h) and abs(sp_h) > 35:
+            sp_h = np.nan
         sp_h_odds = parse_american((hc.get("spread") or {}).get("american"))
         sp_a_odds = parse_american((ac.get("spread") or {}).get("american"))
         if np.isnan(sp_h_odds) or np.isnan(sp_a_odds):
             sp_h_odds = parse_american(h.get("spreadOdds"))
             sp_a_odds = parse_american(a.get("spreadOdds"))
         tot = parse_line((tc.get("total") or {}).get("american"))
-        if np.isnan(tot):
+        if np.isnan(tot) or not 150 <= tot <= 320:
             tot = parse_line(it.get("overUnder"))
+        if not np.isnan(tot) and not 150 <= tot <= 320:
+            tot = np.nan
         o_odds = parse_american((tc.get("over") or {}).get("american"))
         u_odds = parse_american((tc.get("under") or {}).get("american"))
         if np.isnan(o_odds) or np.isnan(u_odds):
