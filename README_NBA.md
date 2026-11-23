@@ -138,10 +138,12 @@ are marked `PLAY`; `--all` shows every market. Saved to `forecasts/nba_edges_<da
 
 ## Known gaps and next steps
 
-1. **Injuries/lineups are the big omitted variable.** Elo knows a star sat out only after
-   the loss. The market knows at tip-off. An availability feed (minutes-weighted player
-   on/off) is the single highest-value addition, and the main reason closing lines beat
-   team-level models.
+1. **Injuries/lineups: built, measured, absorbed.** `fetch --box` caches per-player box
+   scores (ESPN era), `BoxEngine` turns them into missing-production and eFG% features,
+   and `fetch_injuries` reads the live report. Three feature constructions all left the
+   walk-forward log-loss and blend weights unchanged (see RESULTS_NBA.md): Elo absorbs
+   absences within games, the market within minutes. Only a *faster-than-the-line* feed
+   would change this.
 2. **One book's line is not the market.** `scan` prices ESPN BET (fallbacks aside). Real
    +EV practice is line shopping: the best of 5+ books is worth roughly 1-2% EV on its
    own, often more than a team-level model finds. The odds parser is provider-agnostic,

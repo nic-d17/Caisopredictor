@@ -115,17 +115,41 @@ scores (shooting splits) are added to the fetch layer.
    anything that doesn't require beating the close: schedule simulation, fair-line
    sanity checks, spotting a book whose line is far off the model *and* the consensus.
 
+## The availability experiment (2026-11-23): a measured negative
+
+The leading hypothesis for the 0.02 log-loss gap was player availability. We built it:
+per-player box scores for all 5,530 ESPN-era games (145k player rows), EWMA production
+values, rotation detection, and a live injury-report hook — then A/B'd three feature
+constructions on 2023-2026 walk-forward windows:
+
+| variant | LL vs base 0.6055 | blend w |
+|---|---|---|
+| per-team missing production + eFG% for/against (6 features) | 0.6073 (worse) | 0.00 |
+| missing-production differential + sum (2 features) | 0.6053 (noise) | 0.00 |
+| fresh absences only (played last game, out tonight) | 0.6055 (nil) | 0.00 |
+
+The underlying signal is real — when one side is missing 15+ points of rotation
+production, the healthier side wins 62.3% (697 games) — but the model already knows:
+Elo and rolling form absorb an absence within a few games, and the market prices the
+rest by tip-off. Post-hoc availability data carries no information the closing line
+lacks; what would carry it is *speed* (knowing before the line moves), which box scores
+cannot provide by construction. The infrastructure stays in the codebase (`fetch --box`,
+`BoxEngine`, `fetch_injuries`) as groundwork for player-level modeling and prop markets.
+
 ## Where a real edge would have to come from
 
-In rough order of expected value per unit of effort:
+In rough order of expected value per unit of effort (updated after the availability
+experiment):
 
 1. **Line shopping across books** — mechanical, model-free EV of ~1-2% on the best price
-   of 5+ books; the parser is provider-agnostic and The Odds API slots in directly.
-2. **Injury/lineup/rest news faster than the line moves** — the single factor the 0.022
-   log-loss gap points at; needs an availability feed with timestamps.
-3. **Early/opening lines and derivatives** — this backtest proves nothing about softer
-   prices: openers, player props, alternate lines, live betting. Those are where
-   team-level models historically still find positive CLV.
+   of 5+ books; the parser is provider-agnostic and The Odds API slots in directly. Now
+   clearly the top item: it needs no forecasting edge at all.
+2. **Early/opening lines and derivatives** — this backtest proves nothing about softer
+   prices: openers, player props, alternate lines, live betting. The box-score layer
+   built for the availability experiment is the data foundation player props need.
+3. **Injury news faster than the line moves** — still the gap's cause, but measured
+   above: post-hoc availability doesn't help; only a timestamped feed beating the line
+   move would, and that is infrastructure, not modeling.
 4. **CLV tracking as the success metric** — join `scan` CSVs against the close a day
    later; beating the close consistently is statistically visible within weeks, PnL only
    after thousands of bets.
