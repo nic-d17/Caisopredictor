@@ -44,6 +44,8 @@ SBR_URL = ("https://raw.githubusercontent.com/flancast90/sportsbookreview-scrape
 ESPN_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={d}"
 ESPN_ODDS = ("https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba/"
              "events/{eid}/competitions/{cid}/odds")
+ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={eid}"
+ESPN_INJURIES = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 ESPN_START = dt.date(2022, 10, 1)  # archive covers through June 2022
 UA = {"User-Agent": "Mozilla/5.0 (compatible; research script)"}
 
@@ -62,6 +64,8 @@ SBR_TEAMS = {
     "Oklahoma City": "OKC", "Magic": "ORL", "Seventysixers": "PHI", "Suns": "PHX",
     "Trailblazers": "POR", "Kings": "SAC", "Spurs": "SAS", "Raptors": "TOR",
     "Jazz": "UTA", "Wizards": "WAS",
+    # extra nicknames as ESPN spells them (injuries endpoint team names)
+    "Blazers": "POR", "76ers": "PHI",
 }
 # ESPN abbreviations that differ from canonical
 ESPN_TEAMS = {"GS": "GSW", "SA": "SAS", "NO": "NOP", "NY": "NYK", "UTAH": "UTA",
@@ -503,6 +507,109 @@ def fetch_espn_odds(games, verbose=True, limit=None):
     return prev
 
 
+def _parse_box(js, event_id):
+    """Player rows from an ESPN game summary: who played and produced what."""
+    rows = []
+    for tb in (js or {}).get("boxscore", {}).get("players", []):
+        ab = tb.get("team", {}).get("abbreviation", "")
+        team = ESPN_TEAMS.get(ab, ab)
+        if team not in TEAMS:
+            continue
+        stats = (tb.get("statistics") or [{}])[0]
+        keys = stats.get("keys", [])
+        idx = {k: i for i, k in enumerate(keys)}
+
+        def val(arr, key):
+            i = idx.get(key)
+            return arr[i] if i is not None and i < len(arr) else ""
+
+        for a in stats.get("athletes", []):
+            ath = a.get("athlete", {})
+            arr = a.get("stats") or []
+            dnp = bool(a.get("didNotPlay")) or not arr
+            try:
+                mins = 0 if dnp else int(float(str(val(arr, "minutes")).split(":")[0] or 0))
+            except ValueError:
+                mins = 0
+            try:
+                pts = 0 if dnp else int(float(val(arr, "points") or 0))
+            except ValueError:
+                pts = 0
+            fg = str(val(arr, "fieldGoalsMade-fieldGoalsAttempted") or "0-0")
+            tp = str(val(arr, "threePointFieldGoalsMade-threePointFieldGoalsAttempted")
+                     or "0-0")
+            try:
+                fgm, fga = (int(x) for x in fg.split("-"))
+                tpm, _tpa = (int(x) for x in tp.split("-"))
+            except ValueError:
+                fgm = fga = tpm = 0
+            rows.append({"event_id": str(event_id), "team": team,
+                         "pid": str(ath.get("id", "")),
+                         "name": ath.get("displayName", ""),
+                         "min": mins, "pts": pts, "fgm": fgm, "fga": fga,
+                         "tpm": tpm, "played": int(not dnp and mins > 0)})
+    return rows
+
+
+def fetch_espn_box(games, verbose=True, limit=None):
+    """Backfill per-game player box scores for cached ESPN games."""
+    csv_path = DATA / "espn_box.csv"
+    prev = pd.read_csv(csv_path, dtype={"event_id": str, "pid": str}) \
+        if csv_path.exists() else pd.DataFrame(columns=["event_id"])
+    have = set(prev["event_id"].astype(str))
+    todo = games[~games["event_id"].astype(str).isin(have)]
+    if limit:
+        todo = todo.head(limit)
+    if not len(todo):
+        if verbose:
+            print(f"ESPN box scores cached: {prev.event_id.nunique()} games")
+        return prev
+    if verbose:
+        print(f"ESPN box-score backfill: {len(todo)} games "
+              f"(~{len(todo) * 0.35 / 60:.0f} min)")
+    sess = requests.Session()
+    rows = []
+    for i, r in enumerate(todo.itertuples(), 1):
+        js = _get_json(sess, ESPN_SUMMARY.format(eid=r.event_id))
+        got = _parse_box(js, r.event_id)
+        # record a stub so permanently box-less games aren't refetched forever
+        rows.extend(got or [{"event_id": str(r.event_id), "team": "", "pid": "",
+                             "name": "", "min": 0, "pts": 0, "fgm": 0, "fga": 0,
+                             "tpm": 0, "played": 0}])
+        if i % 50 == 0:
+            prev = pd.concat([prev, pd.DataFrame(rows)], ignore_index=True)
+            prev.to_csv(csv_path, index=False)
+            rows = []
+            if verbose and i % 500 == 0:
+                print(f"  ... {i}/{len(todo)}")
+        time.sleep(0.15)
+    if rows:
+        prev = pd.concat([prev, pd.DataFrame(rows)], ignore_index=True)
+    prev.to_csv(csv_path, index=False)
+    if verbose:
+        print(f"ESPN box scores cached: {prev.event_id.nunique()} games, "
+              f"{len(prev)} player rows")
+    return prev
+
+
+def fetch_injuries(verbose=True):
+    """Current league injury list: team -> [(player name, status)]."""
+    sess = requests.Session()
+    js = _get_json(sess, ESPN_INJURIES)
+    out = {}
+    for t in (js or {}).get("injuries", []):
+        name = t.get("displayName", "")
+        code = SBR_TEAMS.get(name.split()[-1]) if name else None
+        if code is None:
+            continue
+        out[code] = [((i.get("athlete") or {}).get("displayName", ""),
+                      i.get("status", "")) for i in t.get("injuries", [])]
+    if verbose:
+        n = sum(len(v) for v in out.values())
+        print(f"injury report: {n} listed players across {len(out)} teams")
+    return out
+
+
 def build_dataset(verbose=True):
     """Merge archive + ESPN into data/nba/games.csv (canonical table)."""
     sbr = fetch_sbr(verbose=verbose)
@@ -646,6 +753,131 @@ class FeatureEngine:
         self.league_ma += 0.005 * ((home_pts + away_pts) - self.league_ma)
         if not neutral:
             self.hca_ma += 0.002 * (margin - self.hca_ma)
+
+
+BOX_FEATS = ["miss_h", "miss_a", "efg_h", "efg_a", "efg_d_h", "efg_d_a", "has_box"]
+
+
+class BoxEngine:
+    """Player availability and team shooting quality from box scores.
+
+    Training uses actual participation (who sat that night), which the market
+    knows by tip through public injury reports; live scanning uses the ESPN
+    injury list, so surprise scratches are the residual blind spot either way.
+    """
+
+    P_ALPHA = 0.15   # EWMA for a player's per-game points and minutes
+    E_ALPHA = 0.10   # EWMA for team effective FG%
+
+    def __init__(self):
+        self.pval = {}    # pid -> EWMA points per game played
+        self.pmin = {}    # pid -> EWMA minutes per game played
+        self.rosters = {} # team -> deque of recent game rosters (sets of pid)
+        self.efg = {}     # team -> EWMA offensive eFG%
+        self.efg_d = {}   # team -> EWMA eFG% conceded
+        self.names = {}   # (team, lowercased player name) -> pid
+
+    def rotation(self, team):
+        """Players in >=2 of the team's last 5 games averaging >=12 minutes."""
+        rosters = list(self.rosters.get(team, []))[-5:]
+        if len(rosters) < 2:
+            return set()
+        counts = {}
+        for r in rosters:
+            for p in r:
+                counts[p] = counts.get(p, 0) + 1
+        return {p for p, c in counts.items()
+                if c >= 2 and self.pmin.get(p, 0.0) >= 12.0}
+
+    def missing_value(self, team, absent_pids):
+        """Points of EWMA production the absent rotation players represent."""
+        out = self.rotation(team) & set(absent_pids)
+        return min(sum(self.pval.get(p, 0.0) for p in out), 60.0)
+
+    def absent_from_injuries(self, team, injury_list):
+        """Map 'Out' players on the live injury report to known pids."""
+        pids = []
+        for name, status in injury_list or []:
+            if status != "Out":
+                continue
+            pid = self.names.get((team, name.strip().lower()))
+            if pid:
+                pids.append(pid)
+        return pids
+
+    def pregame(self, home, away, absent_h, absent_a):
+        ready = all(len(self.rosters.get(t, [])) >= 3 for t in (home, away))
+        if not ready:
+            return {"miss_h": 0.0, "miss_a": 0.0, "efg_h": 0.5, "efg_a": 0.5,
+                    "efg_d_h": 0.5, "efg_d_a": 0.5, "has_box": 0.0}
+        return {"miss_h": self.missing_value(home, absent_h),
+                "miss_a": self.missing_value(away, absent_a),
+                "efg_h": self.efg.get(home, 0.5),
+                "efg_a": self.efg.get(away, 0.5),
+                "efg_d_h": self.efg_d.get(home, 0.5),
+                "efg_d_a": self.efg_d.get(away, 0.5),
+                "has_box": 1.0}
+
+    def update(self, team_rows_by_team):
+        """team_rows_by_team: {team: [player row dicts]} for one game."""
+        teams = list(team_rows_by_team)
+        agg = {}
+        for team, rows in team_rows_by_team.items():
+            played = set()
+            fgm = fga = tpm = 0
+            for r in rows:
+                pid = str(r["pid"])
+                if not pid:
+                    continue
+                self.names[(team, str(r["name"]).strip().lower())] = pid
+                if r["played"]:
+                    played.add(pid)
+                    a = self.P_ALPHA
+                    self.pval[pid] = (1 - a) * self.pval.get(pid, float(r["pts"])) \
+                        + a * float(r["pts"])
+                    self.pmin[pid] = (1 - a) * self.pmin.get(pid, float(r["min"])) \
+                        + a * float(r["min"])
+                    fgm += r["fgm"]; fga += r["fga"]; tpm += r["tpm"]
+            self.rosters.setdefault(team, deque(maxlen=5)).append(played)
+            agg[team] = (fgm + 0.5 * tpm) / fga if fga > 0 else None
+        if len(teams) == 2:
+            for t, opp in (teams, reversed(teams)):
+                e = self.E_ALPHA
+                if agg.get(t) is not None:
+                    self.efg[t] = (1 - e) * self.efg.get(t, agg[t]) + e * agg[t]
+                if agg.get(opp) is not None:
+                    self.efg_d[t] = (1 - e) * self.efg_d.get(t, agg[opp]) + e * agg[opp]
+
+
+def load_box():
+    p = DATA / "espn_box.csv"
+    if not p.exists():
+        return None
+    box = pd.read_csv(p, dtype={"event_id": str, "pid": str})
+    return box[box.team != ""]
+
+
+def attach_box_features(feats, box, return_engine=False):
+    """Add availability/eFG% features to the games frame, chronologically."""
+    eng = BoxEngine()
+    by_event = {}
+    if box is not None and len(box):
+        for eid, d in box.groupby("event_id"):
+            by_event[str(eid)] = {t: rows.to_dict("records")
+                                  for t, rows in d.groupby("team")}
+    out = []
+    for r in feats.itertuples():
+        game = by_event.get(str(r.event_id)) if isinstance(r.event_id, str) else None
+        if game and r.home in game and r.away in game:
+            absent_h = [str(x["pid"]) for x in game[r.home] if not x["played"]]
+            absent_a = [str(x["pid"]) for x in game[r.away] if not x["played"]]
+            out.append(eng.pregame(r.home, r.away, absent_h, absent_a))
+            eng.update({r.home: game[r.home], r.away: game[r.away]})
+        else:
+            out.append({"miss_h": 0.0, "miss_a": 0.0, "efg_h": 0.5, "efg_a": 0.5,
+                        "efg_d_h": 0.5, "efg_d_a": 0.5, "has_box": 0.0})
+    res = pd.concat([feats.reset_index(drop=True), pd.DataFrame(out)], axis=1)
+    return (res, eng) if return_engine else res
 
 
 def compute_features(games, return_engine=False):
@@ -1277,6 +1509,8 @@ def main():
     f = sub.add_parser("fetch", help="build games+odds dataset")
     f.add_argument("--force-archive", action="store_true",
                    help="re-download the historical archive")
+    f.add_argument("--box", action="store_true",
+                   help="also backfill per-game player box scores (ESPN era)")
 
     sub.add_parser("train", help="walk-forward eval + save model bundle")
 
@@ -1315,6 +1549,10 @@ def main():
         if args.force_archive and (DATA / "sbr_archive.json").exists():
             (DATA / "sbr_archive.json").unlink()
         build_dataset()
+        if args.box:
+            eg = pd.read_csv(DATA / "espn_games.csv",
+                             dtype={"event_id": str, "comp_id": str})
+            fetch_espn_box(eg)
     elif args.cmd == "train":
         cmd_train(args)
     elif args.cmd == "backtest":
