@@ -1567,17 +1567,27 @@ def cmd_openers(args):
         hist = hist[hist.total.notna() & (hist.line != hist.total)]
         if len(hist):
             toward = ((hist.mu_total > hist.line) == (hist.total > hist.line))
-            bets = hist[np.abs(hist.mu_total - hist.line) >= args.min_dis]
-            msg = f"\nlive CLV record: {toward.mean():.0%} of {len(hist)} logged " \
-                  f"lines closed toward the model"
+            bets = hist[np.abs(hist.mu_total - hist.line) >= args.min_dis].copy()
+            print(f"\n=== live paper record ===")
+            print(f"CLV: {toward.mean():.0%} of {len(hist)} logged lines closed "
+                  f"toward the model")
             if len(bets):
                 act = bets.home_pts + bets.away_pts
                 won = np.where(bets.mu_total > bets.line, act > bets.line,
                                act < bets.line)
                 push = act == bets.line
-                pnl = np.where(push, 0.0, np.where(won, 0.909, -1.0))
-                msg += f"; flagged bets settled: {len(bets)}, {pnl.sum():+.1f}u flat"
-            print(msg)
+                bets["pnl"] = np.where(push, 0.0, np.where(won, 0.909, -1.0))
+                for b in bets.itertuples():
+                    res = "PUSH" if b.pnl == 0 else ("WON " if b.pnl > 0 else "LOST")
+                    side = "Over" if b.mu_total > b.line else "Under"
+                    print(f"  {b.date} {b.game:>10s} {side} {b.line:g} "
+                          f"(model {b.mu_total:g}, closed {b.total:g}, "
+                          f"final {int(b.home_pts + b.away_pts)}) {res} {b.pnl:+.2f}u")
+                print(f"paper bets settled: {len(bets)}  "
+                      f"units: {bets.pnl.sum():+.2f}  "
+                      f"ROI: {bets.pnl.mean():+.1%} (1u flat per bet)")
+            else:
+                print("no flagged paper bets settled yet")
 
     now = dt.datetime.now(ET)
     dates = [now.date() + dt.timedelta(days=i) for i in range(args.days)]
