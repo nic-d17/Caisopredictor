@@ -658,6 +658,81 @@ def fetch_espn_box(games, verbose=True, limit=None):
     return prev
 
 
+TEAMSTAT_KEYS = {
+    "fieldGoalsMade-fieldGoalsAttempted": ("fgm", "fga"),
+    "threePointFieldGoalsMade-threePointFieldGoalsAttempted": ("tpm", "tpa"),
+    "freeThrowsMade-freeThrowsAttempted": ("ftm", "fta"),
+}
+TEAMSTAT_SINGLE = {"offensiveRebounds": "oreb", "defensiveRebounds": "dreb",
+                   "totalTurnovers": "tov", "fastBreakPoints": "fb",
+                   "pointsInPaint": "pip", "assists": "ast"}
+
+
+def _parse_teamstats(js, event_id):
+    rows = []
+    for tb in (js or {}).get("boxscore", {}).get("teams", []):
+        ab = tb.get("team", {}).get("abbreviation", "")
+        team = ESPN_TEAMS.get(ab, ab)
+        if team not in TEAMS:
+            continue
+        row = {"event_id": str(event_id), "team": team}
+        for s in tb.get("statistics", []):
+            nm, dv = s.get("name", ""), str(s.get("displayValue", ""))
+            if nm in TEAMSTAT_KEYS:
+                try:
+                    a, b = dv.split("-")
+                    k1, k2 = TEAMSTAT_KEYS[nm]
+                    row[k1], row[k2] = int(a), int(b)
+                except ValueError:
+                    pass
+            elif nm in TEAMSTAT_SINGLE:
+                try:
+                    row[TEAMSTAT_SINGLE[nm]] = int(float(dv))
+                except ValueError:
+                    pass
+        if "fga" in row:
+            rows.append(row)
+    return rows
+
+
+def fetch_espn_teamstats(games, verbose=True, limit=None):
+    """Backfill team-level box statistics (Four Factors inputs + pace)."""
+    csv_path = DATA / "espn_teamstats.csv"
+    prev = pd.read_csv(csv_path, dtype={"event_id": str}) if csv_path.exists() \
+        else pd.DataFrame(columns=["event_id"])
+    have = set(prev["event_id"].astype(str))
+    todo = games[~games["event_id"].astype(str).isin(have)]
+    if limit:
+        todo = todo.head(limit)
+    if not len(todo):
+        if verbose:
+            print(f"ESPN team stats cached: {prev.event_id.nunique()} games")
+        return prev
+    if verbose:
+        print(f"ESPN team-stats backfill: {len(todo)} games "
+              f"(~{len(todo) * 0.35 / 60:.0f} min)")
+    sess = requests.Session()
+    rows = []
+    for i, r in enumerate(todo.itertuples(), 1):
+        js = _get_json(sess, ESPN_SUMMARY.format(eid=r.event_id))
+        got = _parse_teamstats(js, r.event_id)
+        rows.extend(got or [{"event_id": str(r.event_id), "team": ""}])
+        if i % 50 == 0:
+            prev = pd.concat([prev, pd.DataFrame(rows)], ignore_index=True)
+            prev.to_csv(csv_path, index=False)
+            rows = []
+            if verbose and i % 500 == 0:
+                print(f"  ... {i}/{len(todo)}")
+        time.sleep(0.15)
+    if rows:
+        prev = pd.concat([prev, pd.DataFrame(rows)], ignore_index=True)
+    prev = prev.drop_duplicates(subset=["event_id", "team"], keep="last")
+    prev.to_csv(csv_path, index=False)
+    if verbose:
+        print(f"ESPN team stats cached: {prev.event_id.nunique()} games")
+    return prev
+
+
 def fetch_injuries(verbose=True):
     """Current league injury list: team -> [(player name, status)]."""
     sess = requests.Session()
@@ -1665,6 +1740,8 @@ def main():
                    help="also backfill per-game player box scores (ESPN era)")
     f.add_argument("--open", action="store_true",
                    help="also backfill opening lines (ESPN era)")
+    f.add_argument("--teamstats", action="store_true",
+                   help="also backfill team box statistics (ESPN era)")
 
     sub.add_parser("train", help="walk-forward eval + save model bundle")
 
@@ -1718,6 +1795,10 @@ def main():
             eg = pd.read_csv(DATA / "espn_games.csv",
                              dtype={"event_id": str, "comp_id": str})
             fetch_espn_open(eg)
+        if args.teamstats:
+            eg = pd.read_csv(DATA / "espn_games.csv",
+                             dtype={"event_id": str, "comp_id": str})
+            fetch_espn_teamstats(eg)
     elif args.cmd == "train":
         cmd_train(args)
     elif args.cmd == "backtest":
