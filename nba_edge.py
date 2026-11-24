@@ -466,6 +466,72 @@ def parse_odds_items(items):
     return None
 
 
+def parse_open_items(items):
+    """Opening lines from the best provider's open block (validated ranges)."""
+    def rank(it):
+        name = (it.get("provider") or {}).get("name", "")
+        return PROVIDER_PRIORITY.index(name) if name in PROVIDER_PRIORITY else 99
+
+    for it in sorted(items or [], key=rank):
+        h, a = it.get("homeTeamOdds") or {}, it.get("awayTeamOdds") or {}
+        ho, to = h.get("open") or {}, it.get("open") or {}
+        ao = a.get("open") or {}
+        sp = parse_line((ho.get("pointSpread") or {}).get("american"))
+        if not np.isnan(sp) and abs(sp) > 35:
+            sp = np.nan
+        tot = parse_line((to.get("total") or {}).get("american"))
+        if not np.isnan(tot) and not 150 <= tot <= 320:
+            tot = np.nan
+        ml_h = parse_american((ho.get("moneyLine") or {}).get("american"))
+        ml_a = parse_american((ao.get("moneyLine") or {}).get("american"))
+        if not (np.isnan(sp) and np.isnan(tot)):
+            return {"provider": (it.get("provider") or {}).get("name", "?"),
+                    "open_sp": sp, "open_tot": tot,
+                    "open_ml_home": ml_h, "open_ml_away": ml_a}
+    return None
+
+
+def fetch_espn_open(games, verbose=True, limit=None):
+    """Backfill OPENING lines for cached ESPN games (separate cache)."""
+    csv_path = DATA / "espn_open.csv"
+    prev = pd.read_csv(csv_path, dtype={"event_id": str}) if csv_path.exists() \
+        else pd.DataFrame(columns=["event_id"])
+    have = set(prev["event_id"].astype(str))
+    todo = games[~games["event_id"].astype(str).isin(have)]
+    if limit:
+        todo = todo.head(limit)
+    if not len(todo):
+        if verbose:
+            print(f"ESPN opening lines cached: {len(prev)}")
+        return prev
+    if verbose:
+        print(f"ESPN opening-line backfill: {len(todo)} events "
+              f"(~{len(todo) * 0.35 / 60:.0f} min)")
+    sess = requests.Session()
+    rows = []
+    for i, r in enumerate(todo.itertuples(), 1):
+        js = _get_json(sess, ESPN_ODDS.format(eid=r.event_id, cid=r.comp_id))
+        parsed = parse_open_items((js or {}).get("items"))
+        row = {"event_id": str(r.event_id)}
+        row.update(parsed or {"provider": "none"})
+        rows.append(row)
+        if i % 50 == 0:
+            prev = pd.concat([prev, pd.DataFrame(rows)], ignore_index=True)
+            prev.to_csv(csv_path, index=False)
+            rows = []
+            if verbose and i % 500 == 0:
+                print(f"  ... {i}/{len(todo)}")
+        time.sleep(0.15)
+    if rows:
+        prev = pd.concat([prev, pd.DataFrame(rows)], ignore_index=True)
+    prev = prev.drop_duplicates(subset="event_id", keep="last")
+    prev.to_csv(csv_path, index=False)
+    if verbose:
+        ok = (prev["provider"] != "none").sum()
+        print(f"ESPN opening lines cached: {len(prev)}, {ok} usable")
+    return prev
+
+
 def fetch_espn_odds(games, verbose=True, limit=None):
     """Backfill closing odds for every cached ESPN game not yet in espn_odds.csv."""
     csv_path = DATA / "espn_odds.csv"
@@ -1511,6 +1577,8 @@ def main():
                    help="re-download the historical archive")
     f.add_argument("--box", action="store_true",
                    help="also backfill per-game player box scores (ESPN era)")
+    f.add_argument("--open", action="store_true",
+                   help="also backfill opening lines (ESPN era)")
 
     sub.add_parser("train", help="walk-forward eval + save model bundle")
 
@@ -1553,6 +1621,10 @@ def main():
             eg = pd.read_csv(DATA / "espn_games.csv",
                              dtype={"event_id": str, "comp_id": str})
             fetch_espn_box(eg)
+        if args.open:
+            eg = pd.read_csv(DATA / "espn_games.csv",
+                             dtype={"event_id": str, "comp_id": str})
+            fetch_espn_open(eg)
     elif args.cmd == "train":
         cmd_train(args)
     elif args.cmd == "backtest":
