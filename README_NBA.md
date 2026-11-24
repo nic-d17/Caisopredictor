@@ -102,10 +102,13 @@ earlier seasons) and judged against the market. The record:
 | player-level bottom-up composition | correlates, adds nothing |
 | schedule strength, venue splits, 3-pt reliance | nothing |
 | **model vs opening totals** | **72–80% toward-model, +2.4–3.6 pts CLV — validated** |
-| Four Factors + true pace (team stats) | in progress |
+| Four Factors + true pace (possessions) | nothing — tMAE and openers metrics unchanged |
 
-Thirteen experiments, one surviving edge. That ratio is what honest quant work on a
-mature market looks like.
+Fourteen experiments, one surviving edge — and with the Four Factors null, every
+canonical team-level basketball statistic has now been tested. The model sits at the
+information ceiling of its data class; further gains require different *data*
+(multi-book prices, player props), not more indicators. That ratio is what honest
+quant work on a mature market looks like.
 
 ## Reality check (please read)
 
@@ -127,8 +130,8 @@ mature market looks like.
 
 ## Roadmap
 
-1. Four Factors + true-pace features (data backfilled; evaluation pending) — judged on
-   whether they widen the openers edge.
+1. Run `openers` daily and let the live CLV record accumulate — the strategy is built;
+   what it needs now is track record, not features.
 2. Multi-book line shopping via The Odds API (free key) — ~1–2% mechanical EV and the
    natural companion to a bet-the-open strategy.
 3. Player props — the softest mainstream market; the player box-score layer here is
