@@ -136,6 +136,32 @@ lacks; what would carry it is *speed* (knowing before the line moves), which box
 cannot provide by construction. The infrastructure stays in the codebase (`fetch --box`,
 `BoxEngine`, `fetch_injuries`) as groundwork for player-level modeling and prop markets.
 
+## The opening-line finding (2026-11-24): one validated edge
+
+Every negative result above is against the *closing* line. Against the *opening* total
+— the price before the market corrects it — the model carries real information, and the
+finding replicates out-of-sample across both data sources:
+
+| era | games (reg. season, walk-forward) | line closed toward model (dis ≥3) | CLV/bet | ROI vs opener (−110) |
+|---|---|---|---|---|
+| 2014–2021 (archive opens) | 9,517 | 64.0% of 2,842 moves | +1.05 pts | ≈ breakeven at 3+, +4.5% at 5+ |
+| 2022–2026 (ESPN opens) | 3,951 | **72.3%** of 1,672 moves | **+2.42 pts** | **+4.2%** at 3+, **+11.1% ± 6.1%** at 5+ |
+
+At 5+ points of disagreement in the modern era the line closes toward the model 79.6%
+of the time; corr(model disagreement, open→close movement) = +0.52; every season
+2023–2026 individually shows the effect (63–82%). Spreads show it weakly (~56%).
+Interpretation: openers are set before the market fully prices the current scoring
+environment; the model's pace/O-D features track exactly that. It cannot beat where the
+line finishes, but it knows where the line is going.
+
+Caveats that keep this honest: opener prices are assumed −110 (archive stores none);
+ESPN's stored "open" is one book's first posted line, whose exact posting time we cannot
+verify; openers have lower betting limits than closers; and the edge is perishable by
+construction — it exists only in the window after lines post and decays as the market
+corrects. The `openers` command operationalizes it: scan soon after lines post, flag
+totals with 4+ points of disagreement, log every quote, and auto-score the live CLV
+record as closes land. The live record, not the backtest, is the ongoing proof.
+
 ## Where a real edge would have to come from
 
 In rough order of expected value per unit of effort (updated after the availability

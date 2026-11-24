@@ -1462,6 +1462,92 @@ def cmd_scan(args):
           f"cap {args.kelly_cap:.1%} per bet")
 
 
+def cmd_openers(args):
+    """Scan early lines for totals the model disagrees with, and keep score.
+
+    This is the one measured edge (see RESULTS_NBA.md): the model cannot beat
+    closing totals, but when it disagrees with the OPENING total by 3+ points
+    the line closes toward the model ~72% of the time (2022-2026, +2.4 pts
+    CLV; ~80% and +3.6 pts at 5+). Run this in the morning, as soon after
+    lines post as possible - the edge decays as the market corrects."""
+    import glob
+    import joblib
+    bundle_path = MODELS / "nba_edge.joblib"
+    if not bundle_path.exists():
+        sys.exit("no model bundle: run `python nba_edge.py train` first")
+    bundle = joblib.load(bundle_path)
+    if not args.no_fetch:
+        build_dataset(verbose=False)
+    games = load_games()
+    _, eng = compute_features(games, return_engine=True)
+
+    # score every earlier openers log whose games now have cached closes
+    closes = games.set_index("event_id")[["total", "home_pts", "away_pts"]]
+    logs = sorted(glob.glob(str(OUT / "nba_openers_*.csv")))
+    hist = pd.concat([pd.read_csv(f, dtype={"event_id": str}) for f in logs],
+                     ignore_index=True) if logs else pd.DataFrame()
+    if len(hist):
+        hist = hist.sort_values("captured").drop_duplicates("event_id")
+        hist = hist.join(closes, on="event_id", how="inner")
+        hist = hist[hist.total.notna() & (hist.line != hist.total)]
+        if len(hist):
+            toward = ((hist.mu_total > hist.line) == (hist.total > hist.line))
+            bets = hist[np.abs(hist.mu_total - hist.line) >= args.min_dis]
+            msg = f"\nlive CLV record: {toward.mean():.0%} of {len(hist)} logged " \
+                  f"lines closed toward the model"
+            if len(bets):
+                act = bets.home_pts + bets.away_pts
+                won = np.where(bets.mu_total > bets.line, act > bets.line,
+                               act < bets.line)
+                push = act == bets.line
+                pnl = np.where(push, 0.0, np.where(won, 0.909, -1.0))
+                msg += f"; flagged bets settled: {len(bets)}, {pnl.sum():+.1f}u flat"
+            print(msg)
+
+    now = dt.datetime.now(ET)
+    dates = [now.date() + dt.timedelta(days=i) for i in range(args.days)]
+    sess = requests.Session()
+    recs, seen = [], set()
+    for d in dates:
+        js = _get_json(sess, ESPN_SCOREBOARD.format(d=d.strftime("%Y%m%d")))
+        for ev in _parse_scoreboard_events(js):
+            if not ev["status"].startswith("STATUS_SCHEDULED") \
+                    or ev["season_type"] not in (2, 3, 5) \
+                    or ev["event_id"] in seen:
+                continue
+            seen.add(ev["event_id"])
+            oj = _get_json(sess, ESPN_ODDS.format(eid=ev["event_id"], cid=ev["comp_id"]))
+            odds = parse_odds_items((oj or {}).get("items"))
+            time.sleep(0.1)
+            if not odds or np.isnan(odds["total"]):
+                continue
+            f = eng.pregame(dt.date.fromisoformat(ev["date"]), ev["season"],
+                            ev["home"], ev["away"], ev["playoff"], ev["neutral"])
+            mu_t = float(predict_models(bundle, pd.DataFrame([f]))["mu_total"][0])
+            dis = mu_t - odds["total"]
+            recs.append({"captured": now.isoformat(timespec="minutes"),
+                         "event_id": ev["event_id"], "date": ev["date"],
+                         "game": f"{ev['away']} @ {ev['home']}",
+                         "book": odds["provider"], "line": odds["total"],
+                         "mu_total": round(mu_t, 1), "dis": round(dis, 1),
+                         "lean": "OVER" if dis > 0 else "UNDER",
+                         "flag": "BET" if abs(dis) >= args.min_dis else ""})
+    if not recs:
+        print("no scheduled games with posted totals found")
+        return
+    df = pd.DataFrame(recs).sort_values("dis", key=np.abs, ascending=False)
+    with pd.option_context("display.width", 160):
+        print("\n" + df.drop(columns=["captured", "event_id"]).to_string(index=False))
+    n_bet = (df.flag == "BET").sum()
+    print(f"\n{n_bet} flagged at |disagreement| >= {args.min_dis:g} pts "
+          f"(historical: ~72% close toward model at 3+, ~80% at 5+; flat stakes, "
+          f"this is a bet-the-OPEN strategy - worthless near tip-off)")
+    OUT.mkdir(exist_ok=True)
+    out = OUT / f"nba_openers_{now.strftime('%Y%m%d_%H%M')}.csv"
+    df.to_csv(out, index=False)
+    print(f"wrote {out}")
+
+
 # ---------------------------------------------------------------- selftest
 
 def cmd_selftest(args):
@@ -1602,6 +1688,13 @@ def main():
     b.add_argument("--seasons", default="",
                    help="restrict test window, e.g. 2018 or 2018-2023")
 
+    o = sub.add_parser("openers", help="morning scan: totals vs freshly posted "
+                                       "lines (the one measured edge)")
+    o.add_argument("--min-dis", type=float, default=4.0,
+                   help="flag games where |model - line| >= this many points")
+    o.add_argument("--days", type=int, default=2)
+    o.add_argument("--no-fetch", action="store_true")
+
     s = sub.add_parser("scan", help="today's edges from live ESPN odds")
     betting_args(s)
     s.add_argument("--days", type=int, default=2, help="days ahead to scan")
@@ -1629,6 +1722,8 @@ def main():
         cmd_train(args)
     elif args.cmd == "backtest":
         cmd_backtest(args)
+    elif args.cmd == "openers":
+        cmd_openers(args)
     elif args.cmd == "scan":
         cmd_scan(args)
 

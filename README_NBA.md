@@ -9,9 +9,15 @@ Covers three markets per game: moneyline, point spread, and game total.
 games this model carries **zero information beyond the closing line** (optimal
 model/market blend weight w = 0.00 in all three markets), and betting its raw
 disagreements would have lost 5% per bet — worse than betting blind. The pipeline
-measures this honestly and the scanner therefore flags nothing until the model improves.
-What you have here is the measurement instrument every serious betting operation needs
-*before* money moves, plus the roadmap for where a real edge would have to come from.
+measures this honestly and the close-line scanner therefore flags nothing.
+
+**The one validated edge is against the *opening* total**: when the model disagrees with
+a freshly posted total by 3+ points, the line closes toward the model 72% of the time in
+2022–2026 (+2.4 pts of closing line value per bet; ~80% and +11% ROI at 5+ points —
+full tables and caveats in RESULTS_NBA.md). `python nba_edge.py openers`, run each
+morning as lines post, flags those games, logs every quote, and keeps the live CLV
+score. That perishable open-line window — not the closing line — is where this
+prediction system has measurable value.
 
 ## Read this first: what an "edge" really is
 
@@ -44,7 +50,8 @@ python nba_edge.py selftest     # validates the math + feature engine, no networ
 python nba_edge.py fetch        # ~35 min first run (cached, incremental afterwards)
 python nba_edge.py train        # walk-forward eval + saves models/nba_edge.joblib
 python nba_edge.py backtest     # simulate the policy vs real closing lines
-python nba_edge.py scan         # today's edges from live ESPN odds, with stakes
+python nba_edge.py scan         # today's edges vs current lines (close-calibrated)
+python nba_edge.py openers      # MORNING scan vs freshly posted totals - the edge
 ```
 
 Daily use is just `python nba_edge.py scan --bankroll 2000` — it refreshes recent
