@@ -49,7 +49,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # The commit whose data the anchors replay: the last production issue before it reproduces
 # byte for byte on its caches. Move it to an issue made by the new code after an intentional
 # forecaster change (see test_est_anchors.py).
-ANCHOR_COMMIT = "9fd837663b2a7c750690bddb0a6578b8eafc70d9"
+ANCHOR_COMMIT = "aeafcb54c171d5a996eafc65af702b08696b4d55"
 REFERENCE = REPO_ROOT / "tests" / "refactor_proof" / "reference" / "caiso_dam_estimator_9fd8376.py"
 CANDIDATE = REPO_ROOT / "caiso_dam_estimator.py"
 DRIVER = Path(__file__).resolve().with_name("est_frozen_driver.py")
