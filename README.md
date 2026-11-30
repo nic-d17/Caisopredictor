@@ -29,7 +29,7 @@ Headline rows of [`docs/results.md`](docs/results.md), each measured on a closed
 | P10-P90 band coverage, live k1 | 0.714 |  | live_2026q3 | 16 of 51 (2026-07-07 to 2026-08-26) |
 | MAE of the P50, replay k1 | 4.21 $/MWh | same hour on the issue day (naive recent): 4.75 $/MWh | oos_pristine | 43 |
 
-Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 56 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `7f101ec978c14565a6d636f21cfc91bc29e038cb`).
+Platform: 55 models, 449 dbt data tests, 19 sources, 8 seeds; a clean clone builds in 56 s; data through day-ahead prices 2026-08-28 23:00 UTC, fifteen-minute prices 2026-10-03 01:15 UTC, live forecasts 2026-08-27, replay 2026-08-25 (data commit `4c97970d1ea30f70265caf71c77d4bb69b6292c9`).
 <!-- results:end -->
 
 Every row above is a row of `marts.rpt_published_metrics`, measured on a closed evaluation window

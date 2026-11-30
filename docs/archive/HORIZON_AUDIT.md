@@ -1,5 +1,5 @@
 > **Archived, 2026-10.** Kept for history. This audit describes the design as it stood at
-> commit e9c4c3a; every line reference below is dead and the far-bundle price features it
+> commit a316215; every line reference below is dead and the far-bundle price features it
 > traces (`lag_7d`, `roll7_mean_far`, `neg_share_30d_far`) are no longer in the far bundle
 > (`lag_7d` remains a near-bundle feature; the other two are gone), replaced there by the
 > issue-relative features of `build_issue_lag_features`. Its findings were implemented: the
@@ -12,7 +12,7 @@
 
 # Horizon integrity audit — far-bundle price features at D+k, k ≥ 3
 
-Audited 2026-07-05 against `caiso_dam_estimator.py` (commit e9c4c3a).
+Audited 2026-07-05 against `caiso_dam_estimator.py` (commit a316215).
 Convention: issue day I = day predict runs; target T = I + k; DAM prices for
 delivery day X publish ~13:00 PT on X−1, so at a 10:00-PT issue moment only
 deliveries **through I itself** are published.
