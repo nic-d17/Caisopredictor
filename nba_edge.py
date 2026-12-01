@@ -1564,13 +1564,15 @@ def cmd_openers(args):
     if len(hist):
         hist = hist.sort_values("captured").drop_duplicates("event_id")
         hist = hist.join(closes, on="event_id", how="inner")
-        hist = hist[hist.total.notna() & (hist.line != hist.total)]
+        hist = hist[hist.total.notna()]
         if len(hist):
-            toward = ((hist.mu_total > hist.line) == (hist.total > hist.line))
+            # CLV only counts lines that moved; settlement includes every bet
+            moved = hist[hist.line != hist.total]
+            toward = ((moved.mu_total > moved.line) == (moved.total > moved.line))
             bets = hist[np.abs(hist.mu_total - hist.line) >= args.min_dis].copy()
             print(f"\n=== live paper record ===")
-            print(f"CLV: {toward.mean():.0%} of {len(hist)} logged lines closed "
-                  f"toward the model")
+            print(f"CLV: {toward.mean():.0%} of {len(moved)} moved lines closed "
+                  f"toward the model ({len(hist) - len(moved)} unmoved)")
             if len(bets):
                 act = bets.home_pts + bets.away_pts
                 won = np.where(bets.mu_total > bets.line, act > bets.line,
