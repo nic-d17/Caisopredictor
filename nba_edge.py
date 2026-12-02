@@ -1562,14 +1562,19 @@ def cmd_openers(args):
     hist = pd.concat([pd.read_csv(f, dtype={"event_id": str}) for f in logs],
                      ignore_index=True) if logs else pd.DataFrame()
     if len(hist):
-        hist = hist.sort_values("captured").drop_duplicates("event_id")
-        hist = hist.join(closes, on="event_id", how="inner")
-        hist = hist[hist.total.notna()]
-        if len(hist):
-            # CLV only counts lines that moved; settlement includes every bet
-            moved = hist[hist.line != hist.total]
+        hist = hist.sort_values("captured")
+        # a bet exists from the first capture where the flag condition held,
+        # and is graded at that price; CLV uses the earliest capture per game
+        flagged = hist[np.abs(hist.mu_total - hist.line) >= args.min_dis] \
+            .drop_duplicates("event_id")
+        first = hist.drop_duplicates("event_id").join(closes, on="event_id",
+                                                      how="inner")
+        first = first[first.total.notna()]
+        if len(first):
+            moved = first[first.line != first.total]
             toward = ((moved.mu_total > moved.line) == (moved.total > moved.line))
-            bets = hist[np.abs(hist.mu_total - hist.line) >= args.min_dis].copy()
+            bets = flagged.join(closes, on="event_id", how="inner")
+            bets = bets[bets.total.notna()].copy()
             print(f"\n=== live paper record ===")
             print(f"CLV: {toward.mean():.0%} of {len(moved)} moved lines closed "
                   f"toward the model ({len(hist) - len(moved)} unmoved)")
